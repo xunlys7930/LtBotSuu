@@ -1,8 +1,104 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ChatStyle, memeCue, nextFeeling, sceneOf } from "../src/chat-style.ts";
+import { ChatStyle, memeCue, nextFeeling, sceneOf, toneQuote } from "../src/chat-style.ts";
 import { findJoke, stripName } from "../src/jokes.ts";
 import { at, fake, group, reply, say } from "./fake.ts";
+
+test("调侃语气和实际写作、游戏、求助分开，反馈时先放下上一轮余兴", () => {
+  for (const line of ["这开场好人机啊", "你好像在背稿诶", "突然这么客气", "有股ＡＩ味"]) {
+    assert.equal(sceneOf(line), "被吐槽", line);
+  }
+  for (const line of ["我想打人机对战", "人机验证", "人机交互设计", "他说话像我表哥", "帮我润色这段好官方的介绍", "你算错了，别分析了"]) {
+    assert.equal(sceneOf(line), undefined, line);
+  }
+  assert.equal(sceneOf("我好难过，你还在打官腔"), "共情");
+  assert.equal(sceneOf("稿子被要求全部重写了，好难过"), "共情");
+  const tone = nextFeeling("得意", undefined, 0);
+  const style = new ChatStyle();
+  style.observe("a", "哈哈哈哈", 1);
+  style.observe("b", "哈哈哈哈", 2);
+  assert.equal(style.prepare("被吐槽", 3).hint.teased, undefined);
+  const hint = style.prepare("被吐槽", 3, {question:"会做布景吗",answer:"我能试试"}, tone).hint;
+  assert.equal(hint.teased, true);
+  assert.equal(hint.tone, undefined);
+  assert.equal(hint.local, undefined);
+  assert.equal(nextFeeling("被吐槽", tone, 3), undefined);
+  assert.equal(style.prepare("同聊", 4).hint.teased, undefined);
+});
+
+test("逐字引用只针对上一句的口吻，保留新问题、纠错和写作请求", () => {
+  const previous = "星图已经备好，欢迎垂询。";
+  assert.equal(toneQuote("“欢迎垂询”听起来好官方啊", previous), "欢迎垂询");
+  assert.equal(toneQuote("「欢迎垂询」也太生硬了吧！", previous), "欢迎垂询");
+  for (const text of [
+    "“欢迎咨询”太生硬了", "“欢迎垂询”是什么意思", "“欢迎垂询”太官方，帮我换个词",
+    "“欢迎垂询”好官方，但星图错了", "他刚刚说“欢迎垂询”好官方啊", "欢迎垂询太官方了",
+    "“欢迎垂询”好官方，今晚几点出发", "“欢迎垂询”说的是另一位", "“欢迎垂询”不是很官方吗",
+  ]) assert.equal(toneQuote(text, previous), undefined, text);
+});
+
+test("临时省略重复措辞不影响后续上下文、本地原文和正常引用", async t => {
+  const f = await fake(t);
+  const statement = "星图已经备好，欢迎垂询。";
+  const comment = "“欢迎垂询”这句听起来好官方啊";
+  const ask = async (line: string, answer: string, quoted?: number) => {
+    f.advance(3000);
+    f.sim.output.reply = answer;
+    f.push(group([at, ...(quoted ? [reply(quoted)] : []), say(line)]));
+    await f.idle();
+    return f.requests.at(-1).context;
+  };
+  await ask("能看星图吗", statement);
+  const once = await ask(comment, "先看哪颗星呀");
+  assert.equal(once.history.at(-1).answer, "星图已经备好，…。");
+  assert.equal(once.messages[0].text, "“…”这句听起来好官方啊");
+  const next = await ask("给我讲讲南十字星", "好呀", 1001);
+  assert.equal(next.messages[0].replyTo, statement);
+  assert.equal(next.history[0].answer, statement);
+  assert.equal(next.history[1].question, comment);
+  const stored = f.bot.db.db.prepare("SELECT body FROM chat_history ORDER BY id").all().map(r => r.body);
+  assert.ok(stored.includes(statement));
+  assert.ok(stored.some(t => String(t).endsWith(comment)));
+  assert.equal(f.requests.length, 3);
+});
+
+test("拿上一句打趣时沿用本人的对话，换人、换话题或讲题不沿用这次提示", async t => {
+  const persona = "你叫小棠，喜欢给玩偶缝披风。";
+  const f = await fake(t, { persona });
+  const ask = async (line: string, user = 1111, call = true) => {
+    f.push(group([...(call ? [at] : []), say(line)], 10, user));
+    await f.idle();
+    return f.requests.at(-1);
+  };
+  f.sim.output.reply = "很荣幸受邀担任彩排评委。";
+  const first = await ask("愿意做我们的彩排评委吗");
+  assert.ok(first.data.instructions.startsWith(persona));
+  assert.equal(first.context.chatStyle.teased, undefined);
+  f.advance(130000);
+  f.sim.output.reply = "我还想试试那顶评委帽呢";
+  const next = await ask("这腔调也太人机了哇", 1111, false);
+  assert.ok(next.context.followUp);
+  assert.equal(next.context.chatStyle.teased, true);
+  assert.equal(next.context.history.at(-1).answer, "很荣幸受邀担任彩排评委。");
+  assert.equal(Object.keys(next.context).at(-1), "messages");
+  assert.match(next.data.text.format.schema.properties.reply.description, /口吻/);
+  assert.match(next.data.instructions, /改进承诺/);
+  assert.equal(f.sent.at(-1).params.message[0].data.text, f.sim.output.reply);
+  f.advance(3000);
+  const other = await ask("试试蓝色毛线怎么样", 2222);
+  assert.equal(other.context.chatStyle.teased, undefined);
+  assert.deepEqual(other.context.history, []);
+  assert.doesNotMatch(other.data.instructions, /改进承诺/);
+  f.advance(3000);
+  const edit = await ask("这份致辞好官方，帮我改得轻松点");
+  assert.equal(edit.context.chatStyle, undefined);
+  assert.equal(edit.data.text.format.schema.properties.reply.description, undefined);
+  f.advance(3000);
+  const lesson = await ask("请讲讲这道题怎么算");
+  assert.ok(lesson.context.lesson);
+  assert.equal(lesson.data.text.format.schema.properties.reply.description, undefined);
+  assert.equal(f.requests.length, 5);
+});
 
 test("只保留最近两次成功发送的句式，不注入示例对话", () => {
   const style = new ChatStyle();

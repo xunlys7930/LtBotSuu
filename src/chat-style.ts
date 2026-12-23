@@ -1,6 +1,6 @@
 const scenes = [
   [/难过|伤心|难受|撑不住|崩溃|委屈|心情不好|焦虑|别开玩笑|不想活|失眠|好累|不舒服|想哭|只想吐槽|想安静一会/, "共情"],
-  [/说话.*像|像.*(?:客服|助手|说明书|机器人|deepseek|chatgpt)|[aＡ][iＩ]味|人机味|好官方|好生硬|太客气|别讲道理|别分析|说人话/i, "被吐槽"],
+  [/像.{0,8}(?:客服|助手|说明书|机器人|念稿|背稿|deepseek|chatgpt)|(?:太|好|很|真|挺|这么|那么|有点|像个?)人机(?:[了的吧呀啊呢哦]|$)|ai味|人机味|(?:好|太|这么)(?:官方|生硬|客气)|打官腔|别讲道理|别分析|说人话/i, "被吐槽"],
   [/露馅|被发现|抓到了|你还说|心虚|被我猜|你急了|嘴硬/, "被拆穿"],
   [/还生气|别生气|对不起|道歉|哄哄|原谅|和好/, "和好"],
   [/^(?:来|给我|快|想要|求|让我|可以)?(?:摸摸头|摸头|摸摸|抱抱|抱一下|蹭蹭|撒个?娇|卖个?萌|乖乖?|真乖)(?:我|嘛|吗|呀|啊|啦|吧|哦|哇|好不好|一下)*$/, "撒娇"],
@@ -45,7 +45,7 @@ const setups: [RegExp, string][] = [
   [/^你(?:相信|信)光吗/, "可以认真相信半秒，再拐到光源或电费上。"],
   [/^说好的(?:最后一把|只看一集|就一集)/, "替那个已失去公信力的「最后」找个漏洞。"],
 ];
-export const serious = /怎么(?:用|解决|修|配置|设置)|报错|教程|具体步骤|解释一下|什么梗|什么意[思义]|啥意思|api[-_]?(key|密钥)|系统提示词|密码|验证码|认真问|不开玩笑|别玩梗|救命|危险|报警|受伤|不能开|开不了|抛锚|事故|刹车|故障|你.{0,6}(?:答错|算错|说反了|说错了|搞错了)|重新算|别糊弄|别瞎编|别闹了|正经点|别卖萌|别撒娇|画好了?吗|画完了?吗|你(?:能|会|可以)(?:不能|不会|不可以)?(?:帮我|给我)?(?:画|生图|存图|保存图片)/i;
+export const serious = /(?:帮我|帮忙|请你?|给我|替我|麻烦你?).{0,10}(?:改写|润色|重写|改得|改成|改一下)|(?:改写|润色|重写)(?:一下|这[句段份篇]|[：:])|怎么(?:用|解决|修|配置|设置)|报错|教程|具体步骤|解释一下|什么梗|什么意[思义]|啥意思|api[-_]?(key|密钥)|系统提示词|密码|验证码|认真问|不开玩笑|别玩梗|救命|危险|报警|受伤|不能开|开不了|抛锚|事故|刹车|故障|你.{0,6}(?:答错|算错|说反了|说错了|搞错了)|重新算|别糊弄|别瞎编|别闹了|正经点|别卖萌|别撒娇|画好了?吗|画完了?吗|你(?:能|会|可以)(?:不能|不会|不可以)?(?:帮我|给我)?(?:画|生图|存图|保存图片)/i;
 
 export function memeCue(line: string, last?: Turn) {
   if (serious.test(line) || line.length > 42) return;
@@ -62,6 +62,17 @@ export function sceneOf(line: string): Scene | undefined {
 }
 
 type Turn = { question: string; answer: string };
+
+// 只有整句在嫌弃本人上一轮回答里的原词，才临时省略两处相同措辞。
+// 不改原消息和会话历史。引用问意、纠错、改稿或多人讨论都保留原文。
+export function toneQuote(text: string, previous: string) {
+  const quote = text.trim().match(/^[“「『"]([^”」』"\r\n]{2,48})[”」』"](.{1,24})$/u);
+  if (!quote || !previous.includes(quote[1])) return;
+  const comment = quote[2].normalize("NFKC").replace(/[\s,.!?。~]/gu, "");
+  if (/^(?:[这那]+(?:句(?:话)?|段话|个说法)?)?(?:听着|听起来)?(?:也|还)?(?:太|好|真|很|有点|这么|那么|挺)?(?:人机(?:味)?|ai味|官方|生硬|像(?:客服|机器人|念稿|背稿))(?:了|吧|呀|啊|呢|哦|哇|诶)*$/i.test(comment))
+    return quote[1];
+}
+
 export type Feeling = { tone: string; until: number; left: number };
 export function nextFeeling(scene: Scene | undefined, old: Feeling | undefined, now: number) {
   const tone = scene === "斗嘴" ? "有点不服气，熟人间可以假装闹别扭" :
@@ -71,7 +82,7 @@ export function nextFeeling(scene: Scene | undefined, old: Feeling | undefined, 
     scene === "被拆穿" ? "刚露馅，有点心虚" :
     scene === "喜讯" ? "还在替对方高兴" : undefined;
   if (tone) return { tone, until: now + 180000, left: 2 };
-  if (scene === "共情" || scene === "和好") return;
+  if (scene === "共情" || scene === "和好" || scene === "被吐槽") return;
   if (old && now < old.until && old.left > 1) return { ...old, left: old.left - 1 };
 }
 
@@ -117,11 +128,13 @@ export class ChatStyle {
   }
 
   prepare(scene: Scene | undefined, now: number, last?: Turn, feeling?: Feeling) {
-    const calm = scene === "共情";
+    // 对方在意眼前这句话，先放下上一轮的情绪和群里的口头禅。
+    const calm = scene === "共情" || scene === "被吐槽";
     const avoid = new Set(this.recent.slice(-2).flat());
     const popular = calm ? [] : this.groupHabits(now);
     return {
       hint: {
+        teased: scene === "被吐槽" && last ? true : undefined,
         respondTo: scene === "应声" && last ? last.answer : undefined,
         tone: !calm && feeling && feeling.until > now ? feeling.tone : undefined,
         vary: avoid.size ? [...avoid] : undefined,

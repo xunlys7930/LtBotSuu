@@ -6,7 +6,7 @@ import { Model, clean, conversationalText, type Reply, type ReadTool } from "./m
 import { Life } from "./companion.ts";
 import { attitudeOf, hostile, resolveAttitude, type Attitude } from "./attitude.ts";
 import { findJoke, JokeMemory, keyStage, stripName, type KeyStage } from "./jokes.ts";
-import { ChatStyle, memeCue, nextFeeling, sceneOf, serious, type Feeling } from "./chat-style.ts";
+import { ChatStyle, memeCue, nextFeeling, sceneOf, serious, toneQuote, type Feeling } from "./chat-style.ts";
 import { decode, type Event, type Send } from "./onebot.ts";
 import { stickers, conversationImages, type Segment } from "./media.ts";
 import { Inbox } from "./inbox.ts";
@@ -864,7 +864,12 @@ export class Bot {
     const cue = single && !together && casual && !joke && scene !== "共情" && !serious.test(line)
       ? memeCue(line, focused) : undefined;
     // 共同讨论也保留小酥的语感，但不带入某个人上轮的私下情绪或接话线索。
-    const style = casual ? r.style.prepare(scene, now, together ? undefined : focused,
+    // 明确评价上一句时，即使超过短应声的两分钟窗口，也优先沿着同一段对话聊。
+    const comment = scene === "被吐槽" && !together && !replyingToPeer && !supportFromPeer
+      ? history.at(-1) : undefined;
+    const omit = comment && messages.length === 1 && !events.some(e => e.quote || e.image || e.mention)
+      ? toneQuote(messages[0].text, comment.answer) : undefined;
+    const style = casual ? r.style.prepare(scene, now, together ? undefined : comment ?? focused,
       together || scene==="和好" ? undefined : thread?.feeling) : undefined;
     const crowded = together || events.some(e => e.crowded) || r.batch.length > 0;
     const canSplit = !boundary.length && !board && !explaining && !!single && !passive && !crowded && (r.lastDouble === undefined || now - r.lastDouble >= 45000);
@@ -883,7 +888,7 @@ export class Bot {
     const social = casual && !joke && scene !== "共情" && !serious.test(query) && sceneOf(query)!=="共情";
     // 与 encodeDiscussion 的编号一致，旧话题中出现过的人排在本轮发言人之后。
     const participants=[...new Set([...users,...sharedLines.map(line=>line.user).filter(Boolean)])];
-    const relaxed=social && !nicknameChanges.size && !story && !board && !supportFromPeer && !replyingToPeer &&
+    const relaxed=social && scene!=="被吐槽" && !nicknameChanges.size && !story && !board && !supportFromPeer && !replyingToPeer &&
       !/别闹|别叫|不要叫|别开玩笑|认真|正经|不想聊|对不起|抱歉/.test(query);
     const groupContext=group && relaxed && (together || users.length===1)
       ? this.relationships.groupContext(scope,participants,now,
@@ -929,7 +934,6 @@ export class Bot {
         groupContext,
         gameCatalog:gameChat ? this.games.catalog(scope,now) : undefined,
         lastGame:single && social && !board && !together ? this.games.recall(scope,single,now,query) : undefined,
-        messages,
         discussion: encodeDiscussion(sharedLines, users),
         together: together || undefined,
         // 看群时可能超过六人，身份映射不受下方记忆条数限制。
@@ -938,7 +942,8 @@ export class Bot {
           const preferred = nameChanges.get(user) ?? this.db.preferredName(scope, user);
           return [i + 1, preferred || displays.get(user)];
         })),
-        history: together || replyingToPeer ? [] : history,
+        history: together || replyingToPeer ? [] : omit && comment
+          ? [...history.slice(0,-1), { ...comment, answer: comment.answer.replace(omit, "…") }] : history,
         summary: together || replyingToPeer ? undefined : thread?.summary,
         summarizeFirst: together || replyingToPeer ? undefined : summarizeFirst,
         memories: users.slice(0, 6).map((u, i) => ({
@@ -956,6 +961,8 @@ export class Bot {
         stickers: boundary.length || performance || explaining ? [] : available.map((s) => [s.id, s.label]),
         chatStyle: style?.hint,
         memeCue: cue,
+        // 让本轮发言紧挨着回答，避免将前文、资料或语气提示当成最新一句。
+        messages: omit ? [{ ...messages[0], text: messages[0].text.replace(omit, "…") }] : messages,
       },
       images.length>1 ? images : image,
       valid,

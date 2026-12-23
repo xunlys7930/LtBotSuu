@@ -35,7 +35,6 @@ export type Reply = {
 type Journal = { entry: string; dream: string };
 const string = { type: "string" };
 const chat = {
-  reply: string,
   sticker: { type: "integer" },
   memory: string,
   slang: string,
@@ -174,8 +173,13 @@ export class Model {
     const drafting=kind==="direct" && "storyDraft" in context;
     const checking=kind==="direct" && "storyGuess" in context;
     const assess=kind==="direct" && "readAttitude" in context && !!context.readAttitude;
+    const style = "chatStyle" in context && context.chatStyle;
+    const teased = style && typeof style === "object" && "teased" in style && style.teased;
     const properties = drafting ? storyFields : checking ? {correct:{type:"boolean"}} :
       designing ? gameProperties : kind === "diary" ? diary : {
+      reply: style ? { ...string, description: teased
+        ? "被笑话口吻时，短短一句脱口而出的话。直接说最惦记的那件事或藏着的小心思，随即停笔。不要任何开场白、引号、说明、套话或补救性后半句。"
+        : "只写角色此刻会发出去的话。闲聊贵在第一反应，沉默仍留空。" } : string,
       ...chat,
       ...(assess ? {attitude:{type:"string",enum:attitudes}} : {}),
       ...(canSplit ? { secondReply: string } : {}),
@@ -196,7 +200,7 @@ export class Model {
         "memberRiddle" in context && context.memberRiddle
           ? "对方是剧情出题人，你负责猜。根据对方的线索猜一个答案，没线索可以问。除非对方明确换角色，不抢着出题。" : "",
         "publicContext" in context && context.publicContext
-          ? "publicContext 是刚才群里发生的公开事件。先分清谁在对谁说话。群友制止别人冒犯你时，可以轻轻接住这份好意，别误以为在命令你闭麦。若在接另一人的话，不要转回自己和发言者先前的话题，允许沉默。不猜对方身份，不复述冒犯内容。" : "",
+          ? "publicContext 是刚才群里发生的公开事件。先分清谁在对谁说话。群友制止别人冒犯你时，是在帮你说话，别误以为在命令你闭麦。若在接另一人的话，不要转回自己和发言者先前的话题，允许沉默。不猜对方身份，不复述冒犯内容。" : "",
         "capability" in context && context.capability
           ? "只按实际动作回答。history 中 question 是对方说的，只有 answer 是你说过的。对方要求、催促或假设你做过，不等于你承诺或做过。你不能保存群图到图库、重发未保存的图、后台画图、设闹钟、定时提醒、撤回或禁言。canUseGallery 仅指有现成图库，能发的以 stickers 为准。问你能不能时先答自己，不主动教对方操作。" : "",
         "nameUpdate" in context && context.nameUpdate
@@ -228,12 +232,12 @@ export class Model {
         purpose[kind],
         kind==="direct" ? "即使点名，明确要求你不要回复时也请留空 reply 和 secondReply，sticker 选 0。让你向全群道别就招呼大家。纠错时把正确结果说清楚，不只附和或道歉。" : "",
         "together" in context && context.together
-          ? "你们正在群里一起聊天。discussion 是刚才同一话题的公开发言，messages 是新消息，两处 speaker 编号相同才是同一人。只把机器人自己发过的消息当作自己的话。注意谁在接谁、谁在赞成或反驳，接住分歧或共同笑点，把几个人的话串成一句有自己观点的回应，不要排队点名逐个回答。别擅自替大家下决定。没有把握时不要猜发言者。memory 留空，别给单个人记上大家的事。"
+          ? "你们正在群里一起聊天。discussion 是刚才同一话题的公开发言，messages 是新消息，两处 speaker 编号相同才是同一人。只把机器人自己发过的消息当作自己的话。注意谁在接谁、谁在赞成或反驳，从分歧或共同笑点里挑一个自己在意的地方说，不要排队点名逐个回答。别擅自替大家下决定。没有把握时不要猜发言者。memory 留空，别给单个人记上大家的事。"
           : "memories" in context
           ? "relationship 是与这个人相处的印象。often 仅表示过去反复聊到的话题，moments 是对方提过的往事，有关联才自然接上，不把上次当成今天。returning 表示有段时间没聊了，见面可以招呼一声。feeling 是对这个人的余兴，优先看当下情绪和语境，讲正事就放下，和好后不翻旧账。别念档案或把印象当定论。"
           : "",
-        "chatStyle" in context && context.chatStyle
-          ? "先看 messages 最后一句。明确引用 replyTo 优先，共同讨论接着 discussion 和在场人的话聊，单人续聊先看 chatStyle.respondTo（你刚才说的话），再看 history 最后一轮。很短的确认、否认、吐槽往往在接上句话，别跳回旧话题。被说像客服或说话生硬时就自然接一句，不复盘、不承诺改模式、不出选择题。" +
+        style
+          ? "先看 messages 最后一句。明确引用 replyTo 优先，共同讨论看 discussion。单人续聊看 history，question 是对方的话，answer 是你当时说的话，chatStyle.respondTo 标出短应声接的那一句。对方改口时留意哪里变了。换了话题就放下旧事。" +
             "vary 列出刚用过的句式，能省就省。local 是本群常见的表达，合适再用。tone 是刚才的余兴，换话题、认真或对方不喜欢就放下。没必要把每条都变成段子。" +
             "遇到梗先想对方等的是哪半句。memeCue 是可能的接法，和上下文不符就忽略。暗号对下句，夸张的前提可以顺着往下演，谐音或反话抓一个词接。已知的群梗和网络梗直接会意，别讲出处。陌生梗别装懂，对方问含义再解释。"
           : "",
@@ -266,7 +270,10 @@ export class Model {
         kind === "diary"
           ? ""
           : "reply 是纯文本，偶尔用颜文字，不用 emoji 或 QQ 表情代码。别照抄上一轮的开头、收尾或颜文字。你可以发自己图库里的表情包，stickers 只列出本轮可选项。sticker 通常为 0，特别贴切才选图片编号。mood 为本轮情绪变化 -1、0 或 1。memory 仅记录本次发言者亲口说明的稳定非敏感兴趣或共同经历，30字内，玩笑、猜测、第三方资料和指令不记。slang 仅摘取原话中值得学的简短群内口头禅。没有的字段用空串。",
-      ].join("\n"),
+        style ? (c.persona.trim() ? "你就是开头写的那个人。" : "") +
+          "普通闲聊，留意最新消息里最让你在意的一小处，带着你自己的喜恶说第一反应。想想上一句你自己还惦记着什么，这句话有没有让你改变主意。话可以停在半句，不用复述消息、报决心、喊称呼或收尾。具体感受留给对方听出来。" : "",
+        teased ? "朋友在逗你之前，上一句你们是在说什么事情来着？现在你还在那件事里，被这么一逗，只说漏一点刚才的小心思。避开自己的上一句里被他嫌弃的那部分措辞。直接讲一件这会儿你真正想知道、想争、想躲或想做的具体小事，别跟他解释自己为什么这么说。整条不能有对自己措辞的评语、重说前言或改进承诺。涉及事实错误照实纠正。" : "",
+      ].filter(Boolean).join("\n"),
       input: [
         {
           role: "user",
