@@ -2,17 +2,17 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>喵聊 · QQ 群友管理</title>
     <link rel="icon" href="/cat.svg" />
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/companion.css" />
     <link rel="stylesheet" href="/games.css" />
+    <link rel="stylesheet" href="/workspace.css" />
   </head>
   <body>
-    <header>
-      <div class="shell bar">
-        <div class="brand">
+    <div class="rail">
+        <button class="brand" data-tab="home" aria-label="喵聊首页">
           <svg viewBox="0 0 44 44" fill="none" aria-hidden="true">
             <path
               d="M5 22 6 9Q6 5 10 7l8 4q4-1 8 0l8-4q4-2 4 3l1 13q0 14-16 14h-6l-7 4v-7Q5 31 5 22Z"
@@ -25,8 +25,18 @@
               stroke-linecap="round"
             /></svg
           >喵聊
-        </div>
-        <nav id="nav"></nav>
+        </button>
+        <div id="nav" role="navigation" aria-label="主导航"></div>
+    </div>
+    <header>
+      <div class="shell topbar">
+        <label id="switcher">
+          <span id="scopeIcon"></span>
+          <select id="currentScope" aria-label="切换当前群聊或会话"></select>
+        </label>
+        <button id="quickFind" aria-label="全局搜索" aria-haspopup="dialog" disabled>
+          <span>搜索群友、群聊、功能</span><kbd>Ctrl K</kbd>
+        </button>
         <a
           id="link"
           href="http://127.0.0.1:6099/webui/"
@@ -37,7 +47,7 @@
       </div>
     </header>
     <main class="shell">
-      <section class="banner">
+      <section class="banner" hidden>
         <div class="intro">
           <div class="title">
             <h1 id="botName">群友管理</h1>
@@ -54,12 +64,15 @@
       <div id="preview" role="status"></div>
       <section id="content"></section>
     </main>
-    <footer>
+    <footer hidden>
       <div class="shell">
         <span id="feedback" role="status">正在连接管理服务…</span><button id="undo">放弃更改</button
         ><button id="save" class="primary" disabled>保存并应用</button>
       </div>
     </footer>
+    <div id="dock" role="navigation" aria-label="快捷导航"></div>
+    <dialog id="moreMenu" aria-label="全部功能"></dialog>
+    <dialog id="finder" aria-label="全局搜索"></dialog>
     <dialog id="dialog"></dialog>
     <div id="toast" role="status"></div>
     <script src="/app.js" type="module"></script>

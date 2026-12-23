@@ -152,6 +152,87 @@ test("动态仅限本机面板，按群与成员读取衰减情绪、日记和�
   } finally {db.close();}
 });
 
+test("首页与通讯录限定启用群，分清称呼、名片、发言账号与档案，不带出私聊和笔记", async t => {
+  const f = await fixture(t), s = await f.get();
+  const db = new Store(join(f.root, "data"), true);
+  try {
+    const now = Date.now(), bond = new Relationships(db, "123");
+    bond.remember("g:10", "78", "又见面啦", [], now, false, true, "小桃");
+    db.setPreferredName("g:10", "78", "桃桃");
+    db.note("g:10", "78", "私人档案", now);
+    const insert = db.db.prepare(
+      "INSERT INTO chat_history(bot,scope,time,origin,name,body,preview,author) VALUES(?,?,?,'member',?,?,0,?)",
+    );
+    insert.run("123", "g:10", now - 1, "旧名片", "一起去吗", "78");
+    insert.run("123", "g:10", now, "同名", "只有历史", "79");
+    insert.run("123", "g:10", now, "同名", "未知账号", null);
+    insert.run("123", "g:10", now, "新名片", "确定啦", "78");
+    insert.run("123", "g:20", now + 1, "同名", "停用群", "78");
+    insert.run("123", "p:78", now + 2, "同名", "私聊", "78");
+    insert.run("999", "g:10", now + 3, "同名", "另一个机器人", "78");
+  } finally { db.close(); }
+  assert.equal((await f.get()).latestGroup, "10");
+  const keys = { nonce: s.nonce, version: s.status.version };
+  const post = (data: object) => f.post("directory", { ...keys, scope: "g:10", action: "home", ...data });
+  for (const scope of ["p:78", "g:20", "g:*", "g:1", ""]) {
+    for (const action of ["home", "list", "qq", "search"])
+      assert.equal((await post({ scope, action })).status, 403);
+  }
+  assert.equal((await post({ nonce: "invalid" })).status, 403);
+  assert.equal((await post({ version: "old" })).status, 409);
+  const home = await (await post({})).json() as any;
+  assert.equal(home.total, 2);
+  assert.deepEqual(home.lines, []);
+  const preview = await (await post({ preview: true })).json() as any;
+  assert.deepEqual(preview.lines.map((m: any) => m.author), ["78", "79", undefined, "78"]);
+  const all = await (await post({ scope: undefined, action: "search" })).json() as any;
+  const list = await (await post({ action: "list" })).json() as any;
+  assert.deepEqual(all.groups, [{ id: "10", members: list.members }]);
+  const [a, b] = list.members;
+  assert.deepEqual([a.name, a.display, a.card, a.known], ["桃桃", "小桃", "新名片", true]);
+  assert.deepEqual([b.id, b.known], ["79", false]);
+  assert.doesNotMatch(JSON.stringify(all), /私人档案|旧名片|另一个机器人|私聊|停用群|确定啦|未知账号|只有历史/);
+  const history = (author: unknown) => f.post("messages",
+    { ...keys, action: "history", scope: "g:10", filter: { author } });
+  const result = await (await history("78")).json() as any;
+  assert.equal(result.total, 2);
+  assert.deepEqual(result.lines.map((m: any) => m.text), ["一起去吗", "确定啦"]);
+  for (const author of ["", "78*", "同名", 78, null]) assert.equal((await history(author)).status, 400);
+  assert.equal((await f.get()).status.used, s.status.used);
+});
+
+test("按需读取本群 QQ 成员，排除其他群、重复和自己，名单不会写入记忆", async t => {
+  const f = await fixture(t), s = await f.get();
+  const ws = new WebSocket("ws://127.0.0.1:" + f.port + "/onebot", {
+    headers: { Authorization: "Bearer " + f.token },
+  });
+  await once(ws, "open");
+  const req = { nonce: s.nonce, version: s.status.version, scope: "g:10", action: "qq" };
+  const query = (override = {}) => f.post("directory", { ...req, ...override });
+  assert.equal((await query({scope: "g:20"})).status, 403);
+  const read = query();
+  const msg = JSON.parse((await once(ws, "message"))[0].toString());
+  assert.equal(msg.action, "get_group_member_list");
+  assert.deepEqual(msg.params, { group_id: 10, no_cache: false });
+  ws.send(JSON.stringify({ status: "ok", retcode: 0, echo: msg.echo, data: [
+    { group_id: 20, user_id: 12, nickname: "另一个群" },
+    { group_id: 10, user_id: 123, card: "自己" }, { user_id: "错误" },
+    { group_id: 10, user_id: 78, nickname: "重复" },
+    { group_id: 10, user_id: 78, nickname: "桃子", card: " 桃同学 ", extra: "其他字段" },
+  ] }));
+  assert.deepEqual(await (await read).json(), {
+    scope: "g:10", members: [{ id: "78", nickname: "桃子", card: "桃同学" }],
+  });
+  assert.deepEqual(await (await query({action: "list"})).json(), { scope: "g:10", members: [] });
+  const delayed = query();
+  const pending = JSON.parse((await once(ws, "message"))[0].toString());
+  s.groups[0].enabled = false;
+  assert.equal((await f.post("save", s)).status, 200);
+  ws.send(JSON.stringify({ status: "ok", retcode: 0, echo: pending.echo, data: [{user_id: 78}] }));
+  assert.equal((await delayed).status, 409);
+  ws.close();
+});
+
 test("NapCat 快捷入口只接受面板本人发起的有效请求，响应不含登录地址", async (t) => {
   let count = 0;
   const f = await fixture(t, true, true, async () => {

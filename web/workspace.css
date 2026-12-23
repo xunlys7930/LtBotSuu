@@ -1,0 +1,390 @@
+:root {
+  --rail: 212px;
+  --gutter: clamp(20px, 3vw, 48px);
+  --bar: 70px;
+  --dock: 0px;
+  --ink: #363045;
+  --muted: #72697f;
+  --bg: #f8f7fb;
+  --soft: #fff0f3;
+  --pink: #c53858;
+  --primary: #ce3e60;
+  --green: #178565;
+}
+[hidden] { display: none !important }
+body { padding-left: var(--rail); font-variant-numeric: tabular-nums }
+body[data-page] { padding-bottom: calc(var(--dock) + 28px) }
+body.editing { padding-bottom: calc(var(--dock) + 100px) }
+html { scroll-padding-top: calc(var(--bar) + 10px); scroll-padding-bottom: calc(var(--dock) + 12px) }
+.shell { width: min(1240px, 100% - 2 * var(--gutter)) }
+header { position: sticky; top: 0; z-index: 5 }
+footer { left: var(--rail); bottom: var(--dock) }
+#toast { z-index: 12; bottom: calc(var(--dock) + 24px); max-width: calc(100vw - 24px) }
+.rail {
+  background: white;
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 6;
+  width: var(--rail);
+  padding: 0 16px 20px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.brand {
+  justify-content: flex-start;
+  padding: 0 12px;
+  height: var(--bar);
+  width: 100%;
+  border: 0;
+}
+.navSet { margin-top: 19px; display: grid; gap: 4px }
+.navSet small { font-size: 12px; padding: 0 15px 5px; color: var(--muted) }
+.navSet button, #dock button {
+  background: transparent;
+  justify-content: flex-start;
+  border: 0;
+  color: #595267;
+  height: 43px;
+  gap: 13px;
+  font-size: 15px;
+  padding-inline: 16px;
+}
+.navSet .icon { width: 20px; height: 20px }
+.navSet button:hover { background: #faf6fa }
+.navSet .chosen, .navSet .chosen:hover { background: var(--soft); color: var(--pink); font-weight: 650 }
+#dock { display: none }
+.topbar, #switcher, #scopeIcon, .groupLinks, .homeTitle, .recentBar, .memberHead, .memberOptions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.topbar { height: var(--bar); gap: 24px }
+#switcher { min-width: 0; gap: 7px; color: var(--ink); max-width: 48% }
+#scopeIcon { flex: none; gap: 8px; font-size: 16px; font-weight: 650 }
+#scopeIcon .icon { width: 21px; height: 21px; color: var(--pink) }
+#currentScope {
+  background: transparent;
+  padding: 0 6px 0 3px;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-size: 15px; font-weight: 650;
+  border: 1px solid transparent;
+  width: auto;
+}
+#currentScope:enabled:hover { background: var(--soft) }
+#currentScope:disabled { opacity: 1; appearance: none; cursor: default }
+#quickFind {
+  margin-left: auto;
+  width: min(31%, 342px);
+  background: var(--bg);
+  border-color: var(--line);
+  color: var(--muted);
+  padding-inline: 12px;
+  font-size: 13px;
+  gap: 9px;
+}
+#quickFind:hover { border-color: #f39aab; color: var(--pink) }
+#quickFind kbd {
+  margin-left: auto;
+  font-family: inherit; font-size: 12px; line-height: 20px;
+  padding: 0 6px; background: white; border: 1px solid #e6e2ed; border-radius: 5px;
+}
+#link { margin: 0; flex: none; min-height: 38px }
+#link b { display: none }
+#link:focus-visible { outline: 2px solid var(--pink) }
+#finder { width: min(92vw, 584px); padding: 0; margin-top: min(12vh, 110px) }
+.finderInput, .findResults button { display: flex; align-items: center; gap: 12px; padding: 0 18px }
+.finderInput { height: 68px; border-bottom: 1px solid var(--line) }
+.finderInput input { border: 0; font-size: 16px; outline: none; padding: 0 }
+.finderInput:focus-within { border-color: #f39aab }
+.finderInput button, .modalHead button { border: none; background: transparent; padding: 0 7px }
+#finder > small { display: block; padding: 14px 21px; border-top: 1px solid var(--line); color: var(--muted) }
+.findResults { padding: 0 10px 10px; max-height: 56dvh; overflow: auto; scroll-padding: 4px }
+.findResults h3 { font-size: 12px; font-weight: 500; margin: 16px 12px 6px; color: var(--muted) }
+.findResults button { border: 0; width: 100%; justify-content: flex-start; min-height: 44px; padding: 0 12px }
+.findResults button.current { background: var(--soft); color: var(--pink) }
+.findResults button strong, .findResults button small { text-overflow: ellipsis; overflow: hidden }
+.findResults button strong { font-weight: 550 }
+.findResults button small { color: var(--muted); margin-left: auto; max-width: 62% }
+.groupLinks { gap: 8px; margin-bottom: 18px }
+.groupLinks button { min-height: 36px; font-size: 13px }
+.kbCats { flex-wrap: wrap; overflow: visible }
+@media (min-width: 721px) and (max-width: 1070px) {
+  .kbCats button { padding-inline: 8px; font-size: 13px }
+}
+button.ghost, button.sender {
+  padding: 0 4px;
+  color: var(--text);
+  min-height: 34px;
+  font-size: 13px;
+  background: transparent;
+  border: none;
+}
+button.ghost .icon { width: 16px; height: 16px }
+button.ghost:hover { background: var(--soft) }
+button.sender { color: inherit; padding: 0; font: inherit; min-height: 22px; text-align: left; border-radius: 4px }
+button.sender:hover { text-decoration: underline; color: var(--pink) }
+button.danger { background: var(--pink); border: 0; color: white }
+button.danger:enabled:hover { background: #9e2e49; color: white }
+
+/* 首页只显示当前群的预览，不混入私聊。 */
+.banner { margin-bottom: 22px; margin-top: 22px }
+.intro { max-width: 64% }
+#model { max-width: 240px }
+.homeGrid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr); gap: 20px }
+.homePanel { background: white; min-width: 0; border: 1px solid var(--line); border-radius: 18px; padding: 22px 26px 18px }
+.homeTitle { justify-content: space-between; min-height: 40px }
+.homeTitle h2 { font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.homeTitle .ghost { color: var(--pink); gap: 3px }
+.homeTitle small { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 4px }
+.homeTopic { min-width: 0 }
+.homeTopic h2 { font-size: 21px }
+.homeTopic small { display: block; margin: 6px 0 0 }
+.recentBar { gap: 5px; margin-top: 19px; padding-bottom: 5px; border-bottom: 1px solid var(--line) }
+.recentBar h3 { font-weight: 600; color: var(--text); font-size: 14px }
+#openHistory { margin-left: auto }
+.recentLine {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(45px, 17%) minmax(0,1fr) auto;
+  gap: 13px;
+  min-height: 54px;
+}
+.recentLine + .recentLine { border-top: 1px solid #f5f3f6 }
+.recentLine > :is(span, strong, button) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.recentLine > :is(strong, button) { display: block; font-size: 13px; font-weight: 600; color: #685978 }
+.recentLine .self { color: var(--pink) }
+.homeGrid time { font-size: 12px; color: var(--muted) }
+.activePeople { margin: 7px -8px -4px }
+.personRow {
+  border-radius: 11px;
+  border: 0;
+  width: 100%;
+  min-height: 56px;
+  justify-content: flex-start;
+  padding: 6px 9px;
+  gap: 12px;
+  text-align: left;
+}
+.personRow:hover { background: #fcf7fa }
+.personText { flex: 1; min-width: 0 }
+.personText strong, .personText small, .groupJumps :is(strong, small) {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.personText small, .groupJumps small, .affinity small { font-size: 12px; color: var(--muted); margin-top: 3px }
+.initial {
+  display: inline-grid; place-items: center; width: 37px; height: 37px; border-radius: 50%;
+  flex: none; font-weight: 600; font-size: 16px;
+}
+.initial.hue0 { background: #ffe1e6; color: #ae3e5b }
+.initial.hue1 { color: #6c51ac }
+.initial.hue2 { color: #29765f }
+.initial.hue3 { color: #925821 }
+.otherGroups { margin-top: 24px }
+.groupJumps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(258px, 100%), 1fr)); gap: 12px; margin-top: 10px }
+.groupJumps button { min-height: 76px; padding: 12px 16px; gap: 12px; border-radius: 14px; border-color: var(--line); text-align: left }
+.groupJumps button[aria-current] { border-color: #f4a8b9 }
+.groupJumps span:nth-child(2) { flex: 1; min-width: 0 }
+.groupJumps button > .icon { color: var(--muted); width: 16px }
+#homeProblem:not(:empty), #memberAlert:not(:empty) { color: var(--muted); font-size: 13px; margin: 0 0 12px }
+#homeProblem:not(:empty) { margin-top: 16px }
+
+.homeTitle h2 small { display: inline; margin: 0 0 0 5px }
+#membersRefresh { margin-left: auto; width: 38px; padding: 0 }
+body.messaging { padding-bottom: var(--dock) }
+body.editing #toast { bottom: calc(var(--dock) + 80px) }
+body[data-page="members"] { padding-bottom: calc(var(--dock) + 12px) }
+.messaging .inbox { height: calc(100dvh - var(--bar) - var(--dock) - 40px); margin: 20px 0 }
+#showMembers, #backToList { min-width: 36px; padding: 0 6px }
+.byAuthor { color: var(--pink); margin: 0 0 10px; overflow-wrap: anywhere }
+#dialog .danger { min-width: 100px }
+.directory {
+  display: grid;
+  height: calc(100dvh - var(--bar) - var(--dock) - 108px);
+  min-height: 475px;
+  grid-template-columns: minmax(305px, 32%) minmax(0, 1fr);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: hidden;
+}
+.memberBrowser { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line) }
+.memberFilters { padding: 19px 18px 6px }
+.memberFilters .search { margin: 0 }
+.memberOptions { margin: 12px 0; gap: 8px }
+.memberOptions select { width: 50%; min-width: 0; padding: 6px 9px; color: var(--text) }
+#memberCount { margin: 0 4px; font-size: 12px }
+#memberList { flex: 1; overflow: auto; padding: 0 10px 8px; scroll-padding: 4px }
+#memberList .personRow { padding: 10px; gap: 10px; margin-top: 2px }
+.personRow[aria-pressed=true] { background: var(--soft); color: var(--pink) }
+.personRow:focus-visible { outline-offset: -3px }
+.affinity { color: var(--pink); font-size: 13px; text-align: right }
+.affinity small { margin-top: 0; font-size: 11px }
+.affinity .icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px }
+.listFoot { padding: 7px 18px; border-top: 1px solid var(--line) }
+.listFoot .ghost { color: var(--muted); font-size: 12px }
+#memberDetail { overflow: auto; padding: 26px 30px; overflow-wrap: anywhere }
+.memberHead { gap: 15px }
+.memberHead .initial { width: 54px; height: 54px; font-size: 23px }
+.memberHead h3 { font-size: 21px; flex-wrap: wrap; gap: 6px; line-height: 1.35 }
+.memberHead .who h3 { overflow-wrap: anywhere }
+.memberHead .who { flex: 1; min-width: 0 }
+.memberHead .copyId { margin-top: 4px; padding: 0; color: var(--muted); min-height: 25px }
+.memberHead .copyId .icon { width: 14px }
+#backToList { display: none }
+.alsoKnown { margin-top: 12px; overflow-wrap: anywhere }
+#memberDetail .cpBond { margin-top: 19px; padding-top: 18px; border-top: 1px solid var(--line) }
+#memberDetail .cpBond strong { color: var(--pink) }
+#memberDetail .cpBlock { margin-top: 18px; padding-top: 15px }
+#memberDetail .cpBlock h4 { margin-top: 0 }
+#memberDetail .cpEmotions { max-width: 630px }
+.profileFoot { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 20px; text-align: right }
+.profileFoot .ghost { color: var(--muted) }
+.emptyProfile { border-top: 1px solid var(--line); margin-top: 23px; padding-top: 20px }
+.emptyProfile h4 { margin: 0 0 10px }
+@media(min-width: 961px) and (max-width: 1150px) {
+  :root { --rail: 174px; --gutter: 22px }
+  .rail { padding-inline: 11px }
+  .navSet button { gap: 9px; padding: 0 12px; font-size: 14px }
+  .homeGrid { grid-template-columns: minmax(0,1.55fr) minmax(265px,1fr); gap: 14px }
+  .homePanel { padding: 19px }
+  .banner img { width: 32%; height: auto; right: 1% }
+  .banner .intro { max-width: 70%; padding: 20px 23px }
+  .metrics { gap: 11px }
+  .directory { grid-template-columns: 295px minmax(0,1fr) }
+  #memberDetail { padding: 20px }
+  .cpLife { grid-template-columns: 138px minmax(205px,1fr) minmax(220px,33%); gap: 15px }
+  #cpVitals { padding-left: 16px }
+  #details { padding: 20px }
+  .workspace { grid-template-columns: 28% minmax(0,1fr) }
+  .options { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+@media(max-height:710px) {
+  .navSet { margin-top: 9px; gap: 2px }
+  .navSet button { height: 38px }
+}
+@media(max-width: 960px) {
+  :root {
+    --rail: 0px;
+    --bar: 60px;
+    --gutter: 18px;
+    --dock: calc(64px + env(safe-area-inset-bottom));
+  }
+  .rail { display: none }
+  #dock {
+    display: grid;
+    grid-template-columns: repeat(5,minmax(0,1fr));
+    position: fixed; bottom: 0; left: 0; right: 0;
+    z-index: 6; height: var(--dock); padding: 4px 4px env(safe-area-inset-bottom);
+    background: white; border-top: 1px solid var(--line);
+  }
+  #dock button { flex-direction: column; gap: 3px; min-height: 54px; justify-content: center; font-size: 12px; padding: 0 }
+  #dock .icon { width: 21px; height: 21px }
+  #dock .chosen { color: var(--pink); font-weight: 700 }
+  #moreMenu { width: min(94vw, 470px); max-height: 86dvh; padding: 20px; overflow: auto }
+  #moreMenu .navSet { grid-template-columns: repeat(2, minmax(0,1fr)); margin-top: 10px }
+  #moreMenu .navSet small { grid-column: 1/-1 }
+  #moreMenu .navSet button { gap: 8px; font-size: 14px; min-height: 44px; padding: 0 8px }
+  .topbar { gap: 14px }
+  .homeGrid { gap: 12px; grid-template-columns: minmax(0,1.6fr) minmax(255px,1fr) }
+  .homePanel { padding: 17px }
+  .banner { margin: 16px 0 }
+  .metrics { flex-wrap: wrap; gap: 8px 14px }
+  .intro { max-width: 68% }
+  .directory { grid-template-columns: 285px minmax(0,1fr) }
+  #memberDetail { padding: 18px }
+  #quickFind kbd { display: none }
+  .memberHead { gap: 10px }
+  #memberDetail .cpScores { grid-template-columns: 1fr }
+  .memberFilters { padding: 14px }
+  .messaging .inbox { margin: 12px 0; height: calc(100dvh - var(--bar) - var(--dock) - 24px) }
+  .room-bar { gap: 6px; padding: 10px 12px }
+  .room-bar button { padding: 0 9px }
+}
+@media(max-width:740px) {
+  :root { --gutter: 13px; --bar: 56px }
+  .topbar { gap: 10px }
+  #switcher { max-width: none; flex: 1; gap: 4px }
+  #currentScope { font-size: 14px; padding: 0 }
+  #quickFind { width: 40px; padding: 0; flex: none }
+  #quickFind span { display: none }
+  #link { gap: 5px; font-size: 12px }
+  #link .icon { display: none }
+  .homeGrid { grid-template-columns: minmax(0, 1fr); gap: 14px }
+  .homePanel { padding: 16px 17px; border-radius: 15px }
+  .homeTitle h2, .homeTopic h2 { font-size: 17px }
+  .homeTitle .primary { padding: 0 12px; min-height: 40px }
+  .recentLine { min-height: 47px; gap: 8px }
+  .recentBar { margin-top: 11px }
+  .otherGroups { margin-top: 16px }
+  .groupJumps { gap: 9px; margin-top: 4px }
+  .directory { display: block; height: calc(100dvh - var(--bar) - var(--dock) - 82px); min-height: 345px; border-radius: 15px }
+  .memberBrowser, #memberDetail { border: 0; height: 100% }
+  .memberPage:not(.viewProfile) #memberDetail, .viewProfile .memberBrowser { display: none }
+  #backToList { display: inline-flex; min-width: 32px; padding-inline: 4px }
+  .memberHead .initial { display: none }
+  .memberHead h3 { font-size: 18px }
+  .memberHead #userHistory { padding: 0 10px; font-size: 13px }
+  .memberHead .copyId { font-size: 12px }
+  .memberHead h3 small { display: none }
+  .memberFilters { padding-bottom: 8px }
+  .memberOptions { margin: 9px 0 }
+  .memberPage .cpTop { margin: 12px 0; gap: 6px }
+  .memberPage .cpTop button { font-size: 13px; padding: 0 9px; min-height: 40px; gap: 5px }
+  .memberOptions select { max-width: none; min-height: 40px }
+  #memberDetail .cpScores { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .memberPage .cpTag { display: none }
+  .listFoot { padding: 5px 12px }
+  .groupLinks { flex-wrap: wrap }
+  .groupLinks button { flex: 1; padding: 0 6px; min-height: 40px }
+  .banner .intro { max-width: 75% }
+  .metrics { gap: 6px 12px }
+  .banner img { right: 0; width: 31%; height: auto }
+}
+@media(max-width:520px) {
+  #link { min-width: 41px; justify-content: center; gap: 7px }
+  #link b { display: inline; font-size: 12px; font-weight: 600 }
+  #link span { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; overflow: hidden }
+  #link .dot { width: 8px; height: 8px }
+  #switcher { gap: 3px }
+  .banner { min-height: 140px; margin: 12px 0 14px; border-radius: 16px }
+  .banner .intro { max-width: 72%; padding: 14px }
+  .banner img { width: 42%; right: -2%; bottom: 8px }
+  .banner .metrics { display: grid; gap: 2px; margin: 6px 0 10px }
+  .banner #active { display: none }
+  .banner #model { max-width: 100% }
+  .banner .title h1 { max-width: 40vw }
+  .banner .actions button { min-height: 36px }
+  .actions .icon { display: none }
+  .recentLine { grid-template-columns: minmax(0,1fr) auto; gap: 3px; padding: 9px 0 }
+  .recentLine > span { grid-column: 1/-1; grid-row: 2 }
+  .recentLine time { grid-column: 2; grid-row: 1 }
+  .recentLine button { width: fit-content; max-width: 100% }
+  #memberDetail .cpScores { grid-template-columns: 1fr }
+  #memberDetail { padding: 15px }
+  .room-bar { padding: 9px 8px 9px 4px; gap: 5px }
+  .room-bar button { font-size: 12px; padding: 0 6px; min-height: 36px }
+  .room-bar #showMembers { min-width: 30px; padding: 0 4px }
+  .room-bar #backRooms { padding: 0 2px; min-width: 26px }
+  .memberPage .cpTop button:not(#membersRefresh) svg { display: none }
+  .memberPage .cpTop h2 { font-size: 19px; flex: 1 1 auto }
+  #moreMenu .navSet button { font-size: 13px }
+  .messaging .inbox { margin: 6px 0; height: calc(100dvh - var(--bar) - var(--dock) - 12px) }
+  body.messaging { --gutter: 7px }
+  .finderInput { padding: 0 12px; gap: 8px }
+  .finderInput input { font-size: 14px }
+  .findResults button { gap: 8px; padding: 0 6px }
+  .groupLinks { gap: 6px }
+}
+@media(max-width:360px) {
+  :root { --gutter: 9px }
+  .memberPage .cpTop button { padding: 0 6px; font-size: 12px }
+  .homePanel { padding: 14px }
+  .banner img { width: 39% }
+  .memberHead { gap: 7px }
+  .memberHead #userHistory .icon, .groupLinks .icon { display: none }
+}
+@media(prefers-reduced-motion:reduce) {
+  * { scroll-behavior: auto !important }
+}

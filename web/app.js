@@ -1,3 +1,5 @@
+import { openSession, navigation, quickSearch, home } from "./workspace.js";
+import { openHistory } from "./messages.js";
 const $ = (s) => document.querySelector(s);
 const html = (v) =>
   String(v ?? "").replace(
@@ -5,6 +7,13 @@ const html = (v) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 const paths = {
+  home: "M3 11l9-8 9 8v9q0 1-1 1h-5v-7H9v7H4q-1 0-1-1z",
+  members: "M7 4h13v17H4V4h3zM2 8h4m-4 5h4m-4 4h4M15 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM9 17q.7-3 3.5-3t3.5 3",
+  more: "M5 12h.2m6.6 0h.2m6.6 0h.2M3 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0m7 0a2 2 0 1 0 4 0 2 2 0 0 0-4 0m7 0a2 2 0 1 0 4 0 2 2 0 0 0-4 0",
+  down: "m6 9 6 6 6-6",
+  eye: "M2 12q10-15 20 0Q12 27 2 12zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  hidden: "M3 3l18 18M10 5q7-1 12 7l-3 4M6 6l-4 6q5 8 14 6",
+  time: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l4 2",
   games:"M8 3v18M16 3v18M3 8h18M3 16h18",
   companion: "M12 21 3.6 12.4A5.7 5.7 0 0 1 12 4.8a5.7 5.7 0 0 1 8.4 7.6Z",
   refresh: "M20 10a8 8 0 1 0-1.5 7M20 4v6h-6",
@@ -37,20 +46,25 @@ const paths = {
 const icon = (k) =>
   `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 const tabs = {
+  home: "首页",
+  messages: "消息",
+  members: "群友",
   groups: "群聊管理",
   companion: "动态",
-  games: "互动",
-  messages: "消息",
-  person: "私聊与权限",
-  chat: "角色设定",
+  games: "互动游戏",
   knowledge: "知识库",
+  chat: "角色设定",
+  person: "私聊与权限",
   sliders: "聊天与用量",
   plug: "连接设置",
 };
+const standalone = (key) => ["home", "members", "messages", "knowledge", "companion", "games"].includes(key);
+const hashTab = () => Object.hasOwn(tabs, location.hash.slice(1)) ? location.hash.slice(1) : "home";
 let state,
   base,
   status,
-  tab = location.hash === "#games" ? "games" : location.hash === "#companion" ? "companion" : "groups",
+  session,
+  tab = hashTab(),
   selected = "",
   search = "",
   saving = false,
@@ -85,9 +99,10 @@ async function api(route, body) {
 const friendly = (e) => (e instanceof TypeError ? "无法连接本地管理服务，请检查启动窗口" : e.message);
 function showStatus() {
   const s = status;
+  if (s.connected && !offline && !session.checkedNames) void resolveNames(session);
   $("#link").innerHTML =
-    `<i class="dot ${s.connected && !offline ? "green" : ""}"></i>${offline ? "服务离线" : s.connected ? "NapCat 已连接" : "NapCat 未连接"}${icon("arrow")}`;
-  $("#preview").textContent = !offline && s.preview ? "本机预览 · " + s.preview : "";
+    `<i class="dot ${s.connected && !offline ? "green" : ""}"></i><span>${offline ? "服务离线" : s.connected ? "NapCat 已连接" : "NapCat 未连接"}</span><b aria-hidden="true">${offline ? "离线" : s.connected ? "QQ" : "未连接"}</b>${icon("arrow")}`;
+  $("#preview").textContent = !offline && s.preview && !standalone(tab) ? "本机预览 · " + s.preview : "";
   $("#botName").textContent = base.fields.ALIASES.split(/[,，]/)[0] || "群友";
   $("#mode").textContent = !s.running
     ? s.standby
@@ -108,6 +123,8 @@ function showStatus() {
   if (!s.running) $("#pause").innerHTML = icon("play") + "启动机器人";
   $("#pause").disabled = offline || s.busy || saving;
   $("#quiet").disabled = offline || !s.running || saving;
+  $("footer").hidden = !dirty();
+  document.body.classList.toggle("editing", dirty());
   $("#save").textContent = s.standby ? "保存设置" : "保存并应用";
   $("#warning").textContent = offline
     ? "本地管理服务已断开，请检查程序窗口。"
@@ -144,6 +161,7 @@ function showStatus() {
       : last
         ? "最近请求 · " + result + " · " + last.ms + " ms · " + last.tokens + " tokens"
         : "设置已同步";
+  $("#mode").title = "管理发送模式 · " + $("#feedback").textContent;
   $("#undo").hidden = !dirty();
   $("#save").disabled = !dirty() || saving || offline || state.status.version !== s.version;
 }
@@ -184,17 +202,53 @@ function people(k, label) {
  ${k === "PRIVATE_QQS" ? `<button data-action="allowOwner" ${disabled}>将主人加入白名单</button>` : ""}</div>`;
 }
 let unmount;
-function render() {
+// 已设置的本地备注优先。只在当前页面补齐缺失的群名，不改配置或接入名单。
+async function resolveNames(view) {
+  view.checkedNames = true;
+  const missing = view.groups.filter(g => !g.name);
+  if (!missing.length) return;
+  try {
+    const { groups } = await api("groups", {});
+    if (view !== session) return;
+    for (const group of missing) {
+      const name = groups.find(entry => entry.id === group.id)?.name;
+      if (name) {
+        view.names.set(group.id, name);
+        group.name = name;
+      }
+    }
+    if (!view.names.size) return;
+    navigation(context(), state.groups, selected, true);
+    if (tab === "home" && !document.querySelector("dialog[open]")) render();
+    if (tab === "groups") {
+      roster();
+      if (current()) $("#detailName").textContent = session.name(current()) || "QQ群 " + selected;
+    }
+  } catch {
+    // NapCat 未就绪时，群号仍可用。
+  }
+}
+function context() {
+  return {api, html, icon, friendly, toast, tabs, tab, goto, session, status, groups: base.groups,
+    fields: base.fields, dry: status.dry, selectScope,
+    viewHistory: (group, refresh, author) => openHistory({
+      api, html, icon, friendly, author, refresh, scope: "g:" + group.id,
+      title: group.name || "QQ群 " + group.id, connected: () => status.connected,
+    })};
+}
+function selectScope(scope) {
+  session.select(scope);
+  if (scope.startsWith("g:")) selected = scope.slice(2);
+  navigation(context(), state.groups, selected, true);
+}
+function render(target = {}) {
   unmount?.();
   unmount = undefined;
   document.body.classList.toggle("messaging", tab === "messages");
-  document.body.classList.toggle("library", tab === "knowledge");
-  document.body.classList.toggle("following", tab === "companion" || tab==="games");
-  $("#nav").innerHTML = Object.entries(tabs)
-    .map(
-      ([k, n]) => `<button data-tab="${k}" class="${tab === k ? "chosen" : ""}">${icon(k)}${n}</button>`,
-    )
-    .join("");
+  document.body.dataset.page = tab;
+  document.title = tabs[tab] + " · 喵聊";
+  $(".banner").hidden = tab !== "home";
+  navigation(context(), state.groups, selected);
   const F = state.fields;
   const flag = (k, label, desc) => toggle(label, k, F[k] === "true", desc);
   const num = (k, n, min, max, hint = "") =>
@@ -202,6 +256,7 @@ function render() {
   let content = "";
   if (tab === "groups") {
     if (!current()) selected = state.groups[0]?.id || "";
+    navigation(context(), state.groups, selected, true);
     content =
       heading(
         "为每个群单独设置回应方式，只有启用的群会接入。",
@@ -300,36 +355,19 @@ function render() {
       );
   }
   $("#content").innerHTML = content;
-  if (tab === "companion" || tab==="games") {
+  if (tab === "home") {
+    unmount = home($("#content"), context());
+  } else if (standalone(tab)) {
     const root = document.createElement("div");
     $("#content").append(root);
-    root.className = "companion";
-    if (!status.running) root.innerHTML = '<p class="empty big">请先在群聊管理中启动机器人。</p>';
-    else import(tab==="games"?"./games.js":"./companion.js").then(({ mount }) => {
-      if (root.isConnected) unmount = mount(root,{api,html,icon,friendly,groups:base.groups,
-        fields:base.fields,selected,dry:status.dry});
-    }).catch(() => {root.textContent="页面加载失败，请刷新页面。";});
-  }
-  if (tab === "knowledge") {
-    const root = document.createElement("div");
-    $("#content").append(root);
-    if (!status.running) root.textContent = "请先启动机器人。";
-    else import("./knowledge.js").then(({mount}) => {
-      if (root.isConnected) unmount = mount(root, {api, friendly, html, icon, toast, groups:base.groups, dry:status.dry});
-    }).catch(() => {root.textContent = "知识库加载失败，请刷新页面。";});
-  }
-  if (tab === "messages") {
-    const root = document.createElement("div");
-    $("#content").append(root);
-    if (!status.messages || !status.running) {
+    if (tab === "companion" || tab === "games" || tab === "members") root.className = "companion";
+    if (!status.running || (tab === "messages" && !status.messages)) {
       root.className = "empty big";
-      root.textContent = !status.messages
-        ? "请在喵聊窗口按 Ctrl+C，保留 NapCat，再双击「打开群聊管理.cmd」以启用消息面板。"
-        : "请先启动机器人。";
+      root.innerHTML = '请先启动机器人。<button data-go="home">返回首页</button>';
     } else {
-      import("./messages.js").then(({ mount }) => {
-        if (root.isConnected) unmount = mount(root, { api, friendly, html, icon, toast });
-      }).catch(() => { root.textContent = "消息面板加载失败，请刷新页面。"; });
+      import("./" + tab + ".js").then(({ mount }) => {
+        if (root.isConnected) unmount = mount(root, context(), target);
+      }).catch(() => { root.textContent = "页面加载失败，请刷新页面。"; });
     }
   }
   if (tab === "chat") {
@@ -357,15 +395,22 @@ function localDate(v) {
 }
 function roster() {
   const items = state.groups.filter((g) =>
-    (g.name + g.id).toLowerCase().includes(search.trim().toLowerCase()),
+    (session.name(g) + " " + g.id).toLowerCase().includes(search.trim().toLowerCase()),
   );
   $("#roster").innerHTML =
     items
       .map(
         (g) =>
-          `<button data-id="${g.id}" class="group ${selected === g.id ? "selected" : ""}"><span class="avatar hue${Number(g.id.slice(-2)) % 4}">${icon("groups")}</span><span class="name"><strong>${html(g.name || "QQ群 " + g.id)}</strong><small>${g.id}</small></span><i class="dot ${g.enabled ? "green" : ""}" title="${g.enabled ? "已启用" : "已停用"}"></i></button>`,
+          `<button data-id="${g.id}" class="group ${selected === g.id ? "selected" : ""}"><span class="avatar hue${Number(g.id.slice(-2)) % 4}">${icon("groups")}</span><span class="name"><strong>${html(session.name(g) || "QQ群 " + g.id)}</strong><small>${g.id}</small></span><i class="dot ${g.enabled ? "green" : ""}" title="${g.enabled ? "已启用" : "已停用"}"></i></button>`,
       )
       .join("") || `<p class="empty">${search ? "没有匹配的群聊" : "还没有添加群聊"}</p>`;
+  const active = $("#roster .selected");
+  if (active) {
+    const list = $("#roster");
+    const row = active.getBoundingClientRect(), box = list.getBoundingClientRect();
+    if (row.left < box.left || row.right > box.right) list.scrollLeft += row.left - box.left;
+    if (row.top < box.top || row.bottom > box.bottom) list.scrollTop += row.top - box.top;
+  }
 }
 function details() {
   const g = current();
@@ -384,7 +429,11 @@ function details() {
       g[k],
     )}</select></label>`;
   $("#details").innerHTML =
-    `<div class="detailHead"><div><h3 id="detailName">${html(g.name || "QQ群 " + g.id)}</h3><p>群号 ${g.id}</p></div>${toggle("启用群聊", "enabled", g.enabled, "", "rule")}</div>
+    `<div class="detailHead"><div><h3 id="detailName">${html(session.name(g) || "QQ群 " + g.id)}</h3><p>群号 ${g.id}</p></div>${toggle("启用群聊", "enabled", g.enabled, "", "rule")}</div>
+ ${session.enabled(g.id) ? `<div class="groupLinks">
+ <button data-go="messages">${icon("messages")}群消息</button>
+ <button data-go="members">${icon("members")}群友</button>
+ <button data-go="companion">${icon("companion")}动态</button></div>` : ""}
  <div class="formgrid">
  <label class="field">群备注<input data-rule="name" maxlength="60" placeholder="仅在本机显示" value="${html(g.name)}"></label>
  <label class="field">群内称呼<input data-rule="aliases" maxlength="160" placeholder="${field("ALIASES")}" value="${html(g.aliases)}"></label>
@@ -404,11 +453,11 @@ function details() {
  <div class="formgrid options">${tri("watch", "主动接话", "WATCH_GROUP")}${tri("vision", "看图", "VISION")}${tri("diary", "日记", "DIARY")}
  <label class="field">冷却 · 秒<input type="number" min="1" max="600" step="0.001" data-rule="cooldown" value="${g.cooldown ? g.cooldown / 1000 : ""}" placeholder="${Number(state.fields.COOLDOWN_MS) / 1000}"></label></div>
  <label class="field">本群专属设定<textarea data-rule="prompt" rows="2" maxlength="1500" placeholder="可选，例如只聊已播出的剧情，别剧透">${html(g.prompt)}</textarea></label>
- <div class="detailEnd"><span>${icon("smile")}本群心情　${status.groupStats[g.id]?.mood ?? "—"}</span><button data-action="diary">本群日记</button><button data-action="forget">清除成员记忆</button><button data-action="remove">${icon("trash")}移除群聊</button></div>`;
+ <div class="detailEnd"><span>${icon("smile")}本群心情　${status.groupStats[g.id]?.mood ?? "—"}</span><button data-action="diary">本群日记</button><button data-action="remove">${icon("trash")}移除群聊</button></div>`;
 }
 
 function change(el) {
-  if (tab === "messages" || tab === "knowledge" || tab === "companion" || tab==="games") return;
+  if (standalone(tab)) return;
   const key = el.dataset.field,
     rule = el.dataset.rule;
   if (el.id === "search") {
@@ -433,7 +482,8 @@ function change(el) {
               ? Math.round(Number(el.value) * 1000)
               : null
             : el.value;
-    if (rule === "name") $("#detailName").textContent = g.name || "QQ群 " + g.id;
+    if (rule === "name") $("#detailName").textContent = session.name(g) || "QQ群 " + g.id;
+    if (rule === "name" || rule === "enabled") navigation(context(), state.groups, selected, true);
     roster();
   }
   showStatus();
@@ -445,22 +495,60 @@ function validPage() {
   }
   return true;
 }
-function goto(k) {
-  if (k === tab) return;
-  if (["messages","knowledge","companion","games"].includes(k) && dirty()) return toast("请先保存或放弃设置更改，再打开" + tabs[k]);
-  if (tab !== "plug" && !validPage()) return;
+function goto(k, target = {}, fromHistory = false) {
+  if (saving || !session || !Object.hasOwn(tabs, k)) return false;
+  if (standalone(k) && dirty()) {
+    toast("请先保存或放弃设置更改，再打开" + tabs[k]);
+    return false;
+  }
+  if (!standalone(tab) && tab !== "plug" && !validPage()) return false;
+  if (session.sending) {
+    toast("正在处理这条消息，请稍后切换");
+    return false;
+  }
+  if (tab === k && !Object.keys(target).length) return true;
+  if (target.scope) {
+    if (!session.select(target.scope)) return false;
+    selected = session.id;
+  } else if (["home", "groups", "members"].includes(k) && session.id) {
+    session.select("g:" + session.id);
+  }
+  if (k === "groups") {
+    selected = target.config || session.id || selected;
+    search = "";
+  }
+  if (!fromHistory && tab !== k) history.pushState(null, "", "#" + k);
   tab = k;
-  if (["companion","games"].includes(k) || ["#companion","#games"].includes(location.hash))
-    history.replaceState(null,"",location.pathname+location.search+(["companion","games"].includes(k)?"#"+k:""));
-  render();
+  render(target);
   window.scrollTo(0, 0);
+  return true;
 }
-$("#nav").onclick = (e) => {
-  const b = e.target.closest("[data-tab]");
-  if (b) goto(b.dataset.tab);
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tab],[data-go]");
+  if (!b || !session) return;
+  $("#moreMenu").close();
+  goto(b.dataset.tab || b.dataset.go);
+});
+$("#currentScope").onchange = e => {
+  const scope = e.target.value;
+  if (tab === "groups" && scope.startsWith("g:") && !session.enabled(scope.slice(2))) {
+    if (validPage()) {
+      selected = scope.slice(2);
+      search = "";
+      render();
+    }
+  } else if (!goto(tab, { scope })) navigation(context(), state.groups, selected, true);
 };
-window.addEventListener("hashchange",()=>{
-  if (state && !saving && ["#companion","#games"].includes(location.hash)) goto(location.hash.slice(1));
+window.addEventListener("hashchange", () => {
+  if (!session) return;
+  if (document.querySelector("dialog[open]") || !goto(hashTab(), {}, true))
+    history.replaceState(null, "", "#" + tab);
+});
+$("#quickFind").onclick = () => quickSearch(context());
+document.addEventListener("keydown", e => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "k" || e.isComposing || !session) return;
+  e.preventDefault();
+  if (!saving && !document.querySelector("dialog[open]")) quickSearch(context());
 });
 $("#mode").onclick = () => goto("sliders");
 let openingNapCat = false;
@@ -570,7 +658,7 @@ async function gallery(data) {
 }
 $("#content").onclick = async (e) => {
   const b = e.target.closest("button");
-  if (!b) return;
+  if (!b || standalone(tab)) return;
   if (b.dataset.archive && confirm("移出表情库？原文件将保留在 stickers/archive。"))
     await gallery({ action: "archive", name: b.dataset.archive });
   if (b.dataset.action === "upload") {
@@ -629,19 +717,9 @@ $("#content").onclick = async (e) => {
     };
     day.onchange();
   }
-  if (b.dataset.action === "forget") {
-    const qq = prompt("输入要清除本群记忆的成员 QQ 号")?.trim();
-    if (qq && confirm("确定清除 " + qq + " 在本群的档案和续聊记忆？此操作立即生效。")) {
-      try {
-        await api("forget", { id: selected, qq });
-        toast("已清除本群成员记忆");
-      } catch (err) {
-        toast(friendly(err));
-      }
-    }
-  }
-  if (b.dataset.id && validPage()) {
+  if (tab === "groups" && b.dataset.id && validPage()) {
     selected = b.dataset.id;
+    selectScope("g:" + selected);
     roster();
     details();
   }
@@ -693,14 +771,22 @@ $("#quiet").onclick = () => control("quiet", !status.quiet);
 $("#undo").onclick = () => {
   state = structuredClone(base);
   search = "";
+  if (!current()) selected = session.id;
   render();
 };
-function load(data) {
+async function load(data) {
+  const next = await openSession(data, session, selected);
+  session = next;
+  selected = session.id || data.groups[0]?.id || "";
+  document.querySelectorAll("dialog[open]").forEach(d => d.close());
   state = data;
   base = structuredClone(data);
   status = data.status;
   offline = false;
-  if (!status.running && !status.standby) tab = "plug";
+  if (!status.running && !status.standby) {
+    tab = "plug";
+    history.replaceState(null, "", "#plug");
+  }
   render();
 }
 $("#save").onclick = async () => {
@@ -730,7 +816,7 @@ $("#save").onclick = async () => {
       groups: state.groups,
       persona: state.persona,
     });
-    load(data);
+    await load(data);
     toast(status.standby ? "已保存，启动后生效" : "已保存并应用");
   } catch (e) {
     toast(friendly(e));
@@ -749,7 +835,7 @@ window.onbeforeunload = (e) => {
   }
 };
 try {
-  load(await api("settings"));
+  await load(await api("settings"));
   setInterval(async () => {
     if (saving || document.hidden) return;
     const v = state.status.version;
@@ -757,7 +843,7 @@ try {
       const next = await api("status");
       if (saving || v !== state.status.version) return;
       if (next.version !== v && !dirty()) {
-        load(await api("settings"));
+        await load(await api("settings"));
         return;
       }
       offline = false;

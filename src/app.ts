@@ -48,6 +48,7 @@ export async function start(
     server: connection.server,
     connected: connection.connected,
     listGroups: connection.listGroups,
+    listMembers: connection.listMembers,
     history: connection.history,
     async close() {
       clearInterval(timer);

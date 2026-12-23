@@ -1,13 +1,13 @@
-export function mount(root, { api, friendly, html, icon, toast, groups, dry }) {
+export function mount(root, { api, friendly, html, icon, toast, groups, dry, session, selectScope }) {
   const post = (action, args = {}) => api("knowledge", { ...args, action });
   const labels = { enabled:"已启用", pending:"待审核", disabled:"已停用", expired:"已过期" };
   const option = (value, name, selected) =>
     `<option value="${html(value)}" ${selected === value ? "selected" : ""}>${html(name)}</option>`;
   const scopeName = key => key === "shared" ? "全局通用" :
-    groups.find(g => "g:" + g.id === key)?.name || "群 " + key.slice(2);
+    groups.find(g => "g:" + g.id === key)?.name || session.names.get(key.slice(2)) || "群 " + key.slice(2);
   const scopes = (key, filter = false) => option("shared","全局通用",key) +
     groups.filter(g => filter || g.enabled || "g:" + g.id === key)
-      .map(g => option("g:"+g.id,(g.name ? g.name + " · " : "群 ") + g.id,key)).join("") +
+      .map(g => option("g:"+g.id,(session.name(g) ? session.name(g) + " · " : "群 ") + g.id,key)).join("") +
     (key && key !== "shared" && !groups.some(g => "g:"+g.id === key) ? option(key,scopeName(key),key) : "");
   const dialog = document.createElement("dialog");
   dialog.className = "kbDialog";
@@ -30,6 +30,8 @@ export function mount(root, { api, friendly, html, icon, toast, groups, dry }) {
       <button data-kb="refresh">刷新</button></div>
     <div class="kbItems" aria-live="polite">正在加载…</div><div class="kbPage"></div></section>`;
   const search = $(".kbTools input"), scope = $('[aria-label="范围"]'), status = $('[aria-label="状态"]');
+  if (session.knowledgeScope === "current" && session.id) scope.value = "g:" + session.id;
+  if (session.knowledgeScope === "shared") scope.value = "shared";
   const defaultScope = () => groups.some(g => g.enabled && "g:"+g.id === scope.value) ? scope.value : "shared";
   async function load(page = 1) {
     clearTimeout(refresh);
@@ -64,7 +66,14 @@ export function mount(root, { api, friendly, html, icon, toast, groups, dry }) {
     }
   }
   search.oninput = () => { clearTimeout(timer); timer = setTimeout(load,240); };
-  status.onchange = scope.onchange = () => load();
+  status.onchange = () => load();
+  scope.onchange = () => {
+    if (scope.value.startsWith("g:") && session.enabled(scope.value.slice(2))) {
+      selectScope(scope.value);
+      session.knowledgeScope = "current";
+    } else session.knowledgeScope = scope.value === "shared" ? "shared" : "";
+    load();
+  };
 
   function modal(heading, fields, action, submit, extra = "") {
     dialog.innerHTML = `<form><div class="modalHead"><h3>${heading}</h3>

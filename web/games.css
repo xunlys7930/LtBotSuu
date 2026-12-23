@@ -16,7 +16,6 @@
 }
 .gameRoom {--cross:#df526e;--ring:#208575;--paper:#fff8ef}
 #gmSync {margin-left:auto}
-#gmScope {width:260px}
 #gmError:not(:empty) {color:#b43751;padding:10px}
 .gameRoom .gmStage {display:grid;padding:0;grid-template-columns:1fr 1.07fr;overflow:hidden}
 #gmPlay {background-color:var(--paper);background-image:radial-gradient(#e9dccc 1px,transparent 1.2px);
@@ -73,8 +72,6 @@
   #gmPlay {gap:14px;padding:18px 16px}
   .gmBoard {max-width:268px}
   #gmSync {display:none}
-  #gmScope {min-width:0;flex:1;max-width:100%}
 }
 @media(max-width:540px) {
-  #gmScope {flex-basis:100%;order:2}
 }

@@ -7,7 +7,7 @@ import { day } from "./store.ts";
 import { recallKey } from "./recall.ts";
 import { asksForSilence, correctsTurn, noMemory } from "./intent.ts";
 
-type HistoryFilter = { term?: string; start?: string; end?: string; snapshot?: number };
+type HistoryFilter = { term?: string; start?: string; end?: string; snapshot?: number; author?: string };
 
 function midnight(value: string, nextDay = false) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Error("请检查日期");
@@ -22,6 +22,7 @@ type Line = {
   time: number;
   scope: string;
   from: "member" | "bot" | "me";
+  author?: string;
   name: string;
   text: string;
   image: boolean;
@@ -257,6 +258,8 @@ export class Inbox {
       scope: String(row.scope),
       time: Number(row.time),
       from: row.origin as Line["from"],
+      ...(row.origin === "member" && String(row.scope).startsWith("g:") && row.author
+        ? { author: String(row.author) } : {}),
       name: String(row.name),
       preview: !!row.preview,
       image,
@@ -299,6 +302,12 @@ export class Inbox {
       if (!Number.isSafeInteger(snapshot) || snapshot < 0) throw Error("请检查历史记录页码");
       where += " AND time>=? AND time<? AND id<=?";
       params.push(from, until, snapshot);
+      if (filter.author !== undefined) {
+        if (!scope.startsWith("g:") || typeof filter.author !== "string" || !/^[1-9]\d{0,15}$/.test(filter.author))
+          throw Error("请检查群友 QQ 号");
+        where += " AND origin='member' AND author=?";
+        params.push(filter.author);
+      }
       if (term.trim()) {
         where += " AND (instr(lower(body),lower(?))>0 OR instr(lower(name),lower(?))>0)";
         params.push(term.trim(), term.trim());
@@ -328,6 +337,67 @@ export class Inbox {
         .map((x) => this.line(x, !!filter)),
       more: rows.length > 80,
     };
+  }
+  latestGroup() {
+    const last = this.db.prepare(
+      "SELECT time,id FROM chat_history WHERE bot=? AND scope=? ORDER BY time DESC,id DESC LIMIT 1",
+    );
+    let latest = "", time = -1, row = -1;
+    for (const id of this.bot.c.groups) {
+      const item = last.get(this.account, "g:" + id);
+      if (item && (Number(item.time) > time || (Number(item.time) === time && Number(item.id) > row))) {
+        latest = id;
+        time = Number(item.time);
+        row = Number(item.id);
+      }
+    }
+    return latest;
+  }
+  groupPreview(scope: string, now: number, showText: boolean) {
+    if (!this.allowed(scope) || !scope.startsWith("g:")) throw Error("请选择已启用的群");
+    const start = new Date(now).setHours(0, 0, 0, 0);
+    const today = this.db.prepare(
+      "SELECT count(*) AS n FROM chat_history WHERE bot=? AND scope=? AND time>=? AND time<=?",
+    ).get(this.account, scope, start, now)?.n;
+    const lines = showText ? this.db.prepare(
+      "SELECT * FROM chat_history WHERE bot=? AND scope=? ORDER BY time DESC,id DESC LIMIT 4",
+    ).all(this.account, scope).reverse().map(row => {
+      const line = this.line(row, true);
+      return { ...line, text: line.text.slice(0, 160) };
+    }) : [];
+    return { today, lines, manual: this.manual(scope) };
+  }
+  // 本机通讯录只按有明确发送者的记录补充群名片，不能把同名发言归入档案。
+  directory(scope: string, now: number) {
+    if (!this.allowed(scope) || !scope.startsWith("g:")) throw Error("请选择已启用的群");
+    const { roster } = this.bot.relationships.roster(scope, now);
+    const members = new Map(roster.map(m => [m.id, {
+      id: m.id, name: m.name, display: m.display, card: "", known: true,
+      last: m.last, active: Math.max(m.last, m.seen ?? 0), count: m.count,
+      affection: m.affection, stage: m.stage,
+    }]));
+    const rows = this.db.prepare(`
+      SELECT author,name,time FROM chat_history AS m WHERE m.id IN (
+        SELECT (SELECT id FROM chat_history
+          WHERE bot=$bot AND scope=$scope AND author=a.author AND origin='member'
+          ORDER BY time DESC,id DESC LIMIT 1)
+        FROM (SELECT DISTINCT author FROM chat_history
+          WHERE bot=$bot AND scope=$scope AND author IS NOT NULL) AS a
+      )`).all({ $bot: this.account, $scope: scope });
+    for (const row of rows) {
+      const id = String(row.author);
+      if (!/^[1-9]\d{0,15}$/.test(id) || id === this.account) continue;
+      const card = String(row.name).slice(0, 60);
+      const m = members.get(id);
+      if (m) {
+        m.card = card;
+        m.active = Math.max(m.active, Number(row.time));
+      } else members.set(id, {
+        id, name: "", card, known: false, count: 0, last: 0, active: Number(row.time),
+        stage: undefined, affection: undefined, display: undefined,
+      });
+    }
+    return [...members.values()].sort((a,b) => b.active - a.active || b.count - a.count);
   }
   read(scope: string) {
     this.prune();

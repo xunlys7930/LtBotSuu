@@ -110,7 +110,8 @@ export function gateway(
   preview: (text: string) => void,
   disconnected: () => void,
 ) {
-  const ws = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024, perMessageDeflate: false });
+  // 大群的成员名片可能超过普通事件的 512 KiB 上限。
+  const ws = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024, perMessageDeflate: false });
   const server = createServer((_, res) => {
     res.writeHead(404);
     res.end();
@@ -146,9 +147,11 @@ export function gateway(
         console.log("onebot disconnected");
       });
       client.on("message", (buf, binary) => {
-        if (binary) return;
+        const large = Buffer.isBuffer(buf) && buf.length > 512 * 1024;
+        if (binary || (large && !listing)) return;
         try {
           const obj = JSON.parse(buf.toString());
+          if (large && obj?.echo !== listing?.echo) return;
           if (history && obj?.echo === history.echo) {
             history.finish(obj.status === "ok" && obj.retcode === 0 ? obj.data?.messages : undefined);
             return;
@@ -205,6 +208,31 @@ export function gateway(
       );
     });
   };
+  function list(group?: string): Promise<Record<string, unknown>[]> {
+    return new Promise((resolve, reject) => {
+      if (group !== undefined && (!valid(group) || !c.groups.has(group)))
+        return reject(Error("请选择已启用的群"));
+      if (active?.readyState !== WebSocket.OPEN || listing)
+        return reject(Error("NapCat 暂未连接或正在读取列表"));
+      const echo = randomUUID();
+      const timer = setTimeout(() => listing?.finish(), 8000);
+      listing = {
+        echo,
+        finish(rows) {
+          clearTimeout(timer);
+          listing = undefined;
+          if (!Array.isArray(rows))
+            return reject(Error(group ? "读取群列表失败，请在 NapCat 检查本群成员" : "读取群列表失败，请检查 NapCat 或手动输入群号"));
+          resolve(rows);
+        },
+      };
+      const action = group ? "get_group_member_list" : "get_group_list";
+      const params = group ? { group_id: Number(group), no_cache: false } : {};
+      active.send(JSON.stringify({ action, params, echo }), err => {
+        if (err && listing?.echo === echo) listing.finish();
+      });
+    });
+  }
   return {
     server,
     send,
@@ -247,31 +275,20 @@ export function gateway(
         );
       });
     },
-    listGroups(): Promise<{ id: string; name: string }[]> {
-      return new Promise((resolve, reject) => {
-        if (active?.readyState !== WebSocket.OPEN || listing)
-          return reject(Error("NapCat 暂未连接或正在读取群列表"));
-        const echo = randomUUID();
-        const timer = setTimeout(() => listing?.finish(), 6000);
-        listing = {
-          echo,
-          finish(rows) {
-            clearTimeout(timer);
-            listing = undefined;
-            if (!Array.isArray(rows))
-              return reject(Error("读取群列表失败，请检查 NapCat 或手动输入群号"));
-            resolve(
-              rows
-                .filter((r) => valid(r?.group_id))
-                .map((r) => ({
-                  id: String(r.group_id),
-                  name: String(r.group_name ?? "").slice(0, 60),
-                })),
-            );
-          },
-        };
-        active.send(JSON.stringify({ action: "get_group_list", params: {}, echo }));
-      });
+    async listGroups() {
+      return (await list()).filter(r => valid(r?.group_id)).map(r => ({
+        id: String(r.group_id), name: String(r.group_name ?? "").slice(0, 60),
+      }));
+    },
+    async listMembers(group: string) {
+      const members = new Map<string,{ id: string; card: string; nickname: string }>();
+      const name = (x: unknown) => typeof x === "string" ? x.trim().slice(0, 60) : "";
+      for (const row of await list(group)) {
+        if (!valid(row?.user_id) || (row.group_id != null && String(row.group_id) !== group)) continue;
+        const id = String(row.user_id);
+        if (id !== c.bot) members.set(id, { id, card: name(row.card), nickname: name(row.nickname) });
+      }
+      return [...members.values()];
     },
     connected: () => active?.readyState === WebSocket.OPEN,
     close() {

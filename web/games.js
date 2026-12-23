@@ -3,18 +3,13 @@ const empty=()=>({
   rule:"每人最多留三枚棋子。落下第四枚时，最早的一枚消失。横、竖、斜连成三个就赢。",
   board:{moves:[],pieces:[[],[]],turn:0,vanishing:true},
 });
-export function mount(root,{api,html:h,icon,friendly,groups,fields,selected,dry}) {
+export function mount(root,{api,html:h,icon,friendly,session,dry}) {
   const $=q=>root.querySelector(q);
-  const scopes=[
-    ...groups.filter(g=>g.enabled).map(g=>["g:"+g.id,(g.name||"群聊")+" · "+g.id]),
-    ...fields.PRIVATE_QQS.split(/[,，]/).map(s=>s.trim()).filter(Boolean).map(id=>["p:"+id,"私聊 · "+id]),
-  ];
-  let scope=scopes.find(([s])=>s==="g:"+selected)?.[0]||scopes[0]?.[0];
+  const {scope}=session;
   let data,practice=empty(),mode="auto",stopped=false,busy=false,serial=0;
   root.classList.add("gameRoom");
   root.innerHTML=`<div class="cpTop"><h2>互动游戏</h2>${dry?'<span class="cpTag">预览数据</span>':""}
-    <small id="gmSync"></small><select aria-label="切换游戏会话" id="gmScope" ${scope?"":"hidden"}>
-      ${scopes.map(([s,name])=>`<option value="${h(s)}">${h(name)}</option>`).join("")}</select>
+    <small id="gmSync"></small>
     <button id="gmRefresh" ${scope?"":"hidden"}>${icon("refresh")}刷新</button></div>
     <p role="alert" id="gmError"></p>
     <div id="gmMain" hidden>
@@ -42,7 +37,6 @@ export function mount(root,{api,html:h,icon,friendly,groups,fields,selected,dry}
           <h4>最近活动</h4><div id="gmRecent"></div></div>
       </div>
     </div>`;
-  if(scope) $("#gmScope").value=scope;
   const set=(id,html)=>{const node=$(id);if(node._markup!==html){node.innerHTML=html;node._markup=html;}};
   function render(){
     const local=mode==="trial" || !data.match;
@@ -102,7 +96,6 @@ export function mount(root,{api,html:h,icon,friendly,groups,fields,selected,dry}
     }catch(e){if(!stopped&&serial===n)$("#gmError").textContent=friendly(e);}
     finally{if(!stopped&&serial===n){busy=false;$("#gmRefresh").disabled=false;}}
   }
-  $("#gmScope").onchange=e=>{scope=e.target.value;data=null;mode="auto";practice=empty();$("#gmMain").hidden=true;load();};
   $("#gmRefresh").onclick=()=>load();
   $("#gmMain").onclick=e=>{
     const btn=e.target.closest("button");

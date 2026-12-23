@@ -222,8 +222,8 @@ export class Relationships {
     return {events:moments.slice(0,8)};
   }
   // 只有本机管理页面能读取数值。旧计数、称呼和笔记不推算成好感或相处天数。
-  panel(scope:string, selected:string, now:number, observing=true) {
-    const members=new Map<string,{id:string;name:string;last:number;count:number;
+  roster(scope:string, now:number) {
+    const members=new Map<string,{id:string;name:string;display?:string;last:number;count:number;
       seen?:number;traits?:string[];affection?:number;stage?:string}>();
     const add=(id:string)=>{
       if (!/^[1-9]\d{0,15}$/.test(id) || (scope.startsWith("p:") && scope!=="p:"+id)) return;
@@ -243,6 +243,7 @@ export class Relationships {
           m.last=Math.max(b.last,b.contactAt??0);
           m.affection=b.social?.affection;
           m.stage=impression(b.social,now)?.bond;
+          m.display=b.display;
           m.name=b.display ?? "";
           m.count=Math.max(m.count,b.meetings);
         }
@@ -256,11 +257,16 @@ export class Relationships {
       if (!m) continue;
       m.seen=o.seen;
       m.name ||= o.display;
+      m.display ||= o.display;
       m.traits=o.traits;
     }
     const latest=(m:{last:number;seen?:number})=>Math.max(m.last,m.seen??0);
     const roster=[...members.values()].sort((a,b)=>latest(b)-latest(a) || b.count-a.count || a.id.localeCompare(b.id));
-    const member=members.get(selected) ?? roster[0];
+    return {roster,observed};
+  }
+  panel(scope:string, selected:string, now:number, observing=true) {
+    const {roster,observed}=this.roster(scope,now);
+    const member=roster.find(m=>m.id===selected) ?? roster[0];
     if (!member) return {roster,person:null};
     const {id}=member, b=this.read(scope,id), social=b.social;
     const about=this.describe(scope,id,"上次",now);

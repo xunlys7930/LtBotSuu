@@ -18,6 +18,9 @@ const home = fileURLToPath(new URL("../", import.meta.url));
 const assets = new Map([
   ["/", "index.html"],
   ["/app.js", "app.js"],
+  ["/workspace.js", "workspace.js"],
+  ["/workspace.css", "workspace.css"],
+  ["/members.js", "members.js"],
   ["/messages.js", "messages.js"],
   ["/knowledge.js", "knowledge.js"],
   ["/companion.js", "companion.js"],
@@ -96,6 +99,9 @@ export async function panel(
         : {},
     };
   }
+  function snapshot() {
+    return { ...file.snapshot, nonce, status: status(), latestGroup: app?.bot.inbox.latestGroup() };
+  }
   async function save(input: any) {
     const change = file.prepare(input),
       next = change.c,
@@ -163,7 +169,7 @@ export async function panel(
         return json(403, { error: "请从本机面板操作" });
       if (req.method === "GET" && path === "/api/status") return json(200, status());
       if (req.method === "GET" && path === "/api/settings")
-        return json(200, { ...file.snapshot, nonce, status: status() });
+        return json(200, snapshot());
       if (
         req.method !== "POST" ||
         req.headers.origin !== "http://" + host ||
@@ -212,9 +218,34 @@ export async function panel(
         } finally {
           busy = false;
         }
-        return json(200, { ...file.snapshot, nonce, status: status() });
+        return json(200, snapshot());
       }
       if (!app) return json(409, { error: "请先完成连接配置" });
+      if (path === "/api/directory") {
+        const { bot } = app;
+        const { action, scope } = input;
+        const now = bot.now();
+        if (action === "search" && scope === undefined) {
+          return json(200, { groups: [...bot.c.groups].map(id => ({
+            id, members: bot.inbox.directory("g:" + id, now),
+          })) });
+        }
+        if (typeof scope !== "string" || !scope.startsWith("g:") || !bot.inbox.allowed(scope))
+          return json(403, { error: "请选择已启用的群" });
+        if (action === "qq") {
+          const members = await app.listMembers(scope.slice(2));
+          if (bot.stopped || version !== input.version || !bot.inbox.allowed(scope))
+            return json(409, { error: "配置已更新，请重新查询" });
+          return json(200, { scope, members });
+        }
+        if (action === "home" || action === "list") {
+          const members = bot.inbox.directory(scope, now);
+          if (action === "list") return json(200, { scope, members });
+          return json(200, { scope, members: members.slice(0, 5), total: members.length,
+            ...bot.inbox.groupPreview(scope, now, input.preview === true) });
+        }
+        return json(400, { error: "请选择要查看的内容" });
+      }
       if (path === "/api/games") {
         const {bot}=app,{scope,action}=input;
         if (action==="trial") {

@@ -1,5 +1,5 @@
-export function mount(root, { api, friendly, html, icon, toast }) {
-  root.className = "inbox";
+export function mount(root, { api, friendly, html, icon, toast, session, selectScope, goto }) {
+  root.className = "inbox" + (session.scope ? " open-room" : "");
   root.innerHTML = `
     <div class="contacts">
       <div class="inbox-title"><h2>消息</h2><small id="roomCount"></small></div>
@@ -11,6 +11,7 @@ export function mount(root, { api, friendly, html, icon, toast }) {
       <div class="room-bar">
         <button id="backRooms" aria-label="返回会话">${icon("back")}</button>
         <div class="name"><strong></strong><small></small></div>
+        <button id="showMembers" aria-label="查看本群群友" title="查看本群群友" hidden>${icon("members")}</button>
         <button id="history" disabled>历史</button>
         <button id="takeover" disabled>接管会话</button>
       </div>
@@ -36,13 +37,14 @@ export function mount(root, { api, friendly, html, icon, toast }) {
   const send = $("#sendNow"),
     hold = $("#takeover"),
     file = $("input[type=file]");
-  const drafts = new Map(),
+  const drafts = session.drafts,
     seen = new Map();
   const time = (t) =>
     new Date(t).toDateString() === new Date().toDateString()
       ? new Date(t).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
       : new Date(t).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-  let current = "",
+  let current = session.scope,
+    initial = true,
     rooms = [],
     data,
     room,
@@ -116,8 +118,10 @@ export function mount(root, { api, friendly, html, icon, toast }) {
       const out = x.from !== "member";
       el.className = "line" + (out ? " outgoing" : "");
       el.dataset.line = id;
+      const who = x.author && current.startsWith("g:")
+        ? `<button class="sender" data-author="${html(x.author)}" title="查看群友档案">${html(x.name)}</button>` : html(x.name);
       el.innerHTML =
-        `<div class="byline">${html(x.name)}${x.from === "bot" ? " · 自动" : ""}${x.preview ? " · 预览" : ""}<time>${time(x.time)}</time></div>` +
+        `<div class="byline">${who}${x.from === "bot" ? " · 自动" : ""}${x.preview ? " · 预览" : ""}<time>${time(x.time)}</time></div>` +
         (x.text ? `<div class="bubble">${html(x.text)}</div>` : "");
       if (x.image) {
         const btn = document.createElement("button");
@@ -172,6 +176,9 @@ export function mount(root, { api, friendly, html, icon, toast }) {
     data = next;
     if (next.more === undefined) $(".privacy").textContent = "请重启喵聊以启用历史记录";
     rooms = data.rooms;
+    for (const r of rooms) {
+      if (r.scope.startsWith("g:")) r.name = session.names.get(r.scope.slice(2)) || r.name;
+    }
     current = data.selected;
     room = rooms.find((r) => r.scope === current);
     for (const r of rooms) if (!seen.has(r.scope)) seen.set(r.scope, r.last?.id || 0);
@@ -179,6 +186,7 @@ export function mount(root, { api, friendly, html, icon, toast }) {
       seen.set(current, room.last?.id || 0);
     contacts();
     $(".room-bar strong").textContent = room?.name || "消息";
+    $("#showMembers").hidden = !room || !current.startsWith("g:");
     $(".room-bar small").textContent = room
       ? (current.startsWith("g:") ? "群聊 " : "私聊 ") +
         current.slice(2) +
@@ -194,7 +202,16 @@ export function mount(root, { api, friendly, html, icon, toast }) {
     const n = epoch;
     try {
       const result = await request("read");
-      if (!disposed && n === epoch) paint(result);
+      if (!disposed && n === epoch) {
+        paint(result);
+        if (initial && room) {
+          initial = false;
+          if (current !== session.scope) selectScope(current);
+          box.value = drafts.get(current)?.text || "";
+          attach(drafts.get(current)?.media);
+          list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
+        }
+      }
     } catch (err) {
       if (!disposed && n === epoch) {
         $("#delivery").textContent = friendly(err);
@@ -224,6 +241,11 @@ export function mount(root, { api, friendly, html, icon, toast }) {
     tray.hidden = true;
     tray.replaceChildren();
   }
+  $("#showMembers").onclick = () => goto("members", { scope: current });
+  log.onclick = e => {
+    const user = e.target.closest("[data-author]")?.dataset.author;
+    if (user) goto("members", { scope: current, user });
+  };
   list.onclick = (e) => {
     const btn = e.target.closest("[data-scope]");
     if (!btn || pending) return;
@@ -236,6 +258,7 @@ export function mount(root, { api, friendly, html, icon, toast }) {
     }
     epoch++;
     hideTray();
+    selectScope(scope);
     lastLines = "";
     paint({ ...data, selected: scope, lines: [] });
     box.value = drafts.get(current)?.text || "";
@@ -260,7 +283,7 @@ export function mount(root, { api, friendly, html, icon, toast }) {
   };
   async function action(kind, payload) {
     if (pending || !room) return;
-    pending = true;
+    session.sending = pending = true;
     epoch++;
     hideTray();
     controls();
@@ -270,13 +293,14 @@ export function mount(root, { api, friendly, html, icon, toast }) {
       if (kind === "send") {
         box.value = "";
         attach(null);
+        drafts.delete(current);
         log.scrollTop = log.scrollHeight;
       }
       paint(next);
     } catch (err) {
       toast(friendly(err));
     } finally {
-      pending = false;
+      session.sending = pending = false;
       if (!disposed) {
         controls();
         read();
@@ -284,235 +308,11 @@ export function mount(root, { api, friendly, html, icon, toast }) {
     }
   }
   hold.onclick = () => action("takeover", { manual: !room.manual });
-  $("#history").onclick = function openHistory() {
+  $("#history").onclick = () => {
     if (data.more === undefined) return toast("请重启喵聊以启用历史记录");
     hideTray();
-    const scope = current,
-      title = room.name,
-      d = document.querySelector("#dialog");
-    d.classList.add("history-modal");
-    d.innerHTML = `<div class="modalHead"><h2>聊天记录</h2><button aria-label="关闭">${icon("close")}</button></div>
-    <p class="history-name">${html(title)} · ${scope.startsWith("g:") ? "群" : "QQ"} ${scope.slice(2)}</p>
-    <form class="history-search">
-      <div class="search">${icon("search")}<input type="search" placeholder="搜索消息或昵称" aria-label="搜索消息或昵称" maxlength="100" autocomplete="off"></div>
-      <button class="primary">搜索</button><button type="button" id="resetHistory">重置</button>
-      <div class="history-dates">
-        <input type="date" aria-label="开始日期" id="historyFrom"><span>至</span><input type="date" aria-label="结束日期" id="historyTo">
-      </div>
-    </form>
-    <div class="history-meta"><strong id="countHistory"></strong><button id="clearLocal">清空本地记录</button></div>
-    <div class="history-body"></div>
-    <div class="history-tools">
-      <button id="older">更早一页</button><span id="pageNo"></span><button id="newer">更新一页</button>
-      <button id="returnHistory" hidden>${icon("back")}返回搜索结果</button>
-    </div>
-    <div class="history-sync">
-      <select aria-label="每次补取上限"><option value="1">最多 50 条</option><option value="3">最多 150 条</option><option value="6">最多 300 条</option></select>
-      <button id="syncRecent" title="从 QQ 最新消息开始，重设本会话补取进度">补取最新</button><button id="syncOlder" title="从上次补取的位置继续">补取更早</button>
-      <button id="stopHistory" hidden>停止</button>
-    </div>
-    <small id="historyStatus" role="status"></small>`;
-    const find = (s) => d.querySelector(s),
-      body = find(".history-body"),
-      info = find("#historyStatus");
-    const older = find("#older"),
-      newer = find("#newer"),
-      sync = find("#syncRecent"),
-      earlier = find("#syncOlder"),
-      clear = find("#clearLocal"),
-      stop = find("#stopHistory"),
-      back = find("#returnHistory"),
-      form = find("form"),
-      keyword = find("input[type=search]"),
-      start = find("#historyFrom"),
-      end = find("#historyTo"),
-      size = find("select");
-    let cursors = [undefined],
-      page,
-      filter = {},
-      busy = false,
-      closed = false,
-      stopping = false,
-      contextId,
-      previousTop = 0;
-    const active = () => !closed && !disposed && current === scope && d.open;
-    const stamp = (t) => new Date(t).toLocaleString("zh-CN", { hour12: false });
-    const progress = () =>
-      page?.through ? "上次补到 " + stamp(page.through) : "仅向 NapCat 请求当前会话，不调用模型。";
-    function buttons() {
-      const legacy = page && page.total === undefined;
-      for (const el of form.elements) el.disabled = busy || !!legacy;
-      const lock = busy || !!contextId;
-      older.disabled = lock || !page?.more;
-      newer.disabled = lock || cursors.length <= 1;
-      clear.disabled = lock || !page?.lines.length || !!(filter.term || filter.start || filter.end);
-      size.disabled = sync.disabled = lock || !data.connected || !!legacy;
-      earlier.disabled = sync.disabled || !page?.through;
-      older.hidden = newer.hidden = find("#pageNo").hidden = !!contextId;
-      back.hidden = !contextId;
-      back.disabled = busy;
-      if (legacy) info.textContent = "请重启喵聊以启用新版搜索和补取。";
-    }
-    function highlight(text) {
-      const term = filter.term;
-      if (!term) return html(text);
-      const re = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
-      let out = "",
-        last = 0;
-      for (const match of text.matchAll(re)) {
-        out += html(text.slice(last, match.index)) + "<mark>" + html(match[0]) + "</mark>";
-        last = match.index + match[0].length;
-      }
-      return out + html(text.slice(last));
-    }
-    function render(lines) {
-      const n = page.total;
-      find("#countHistory").textContent = contextId
-        ? "上下文 · 前后各 5 条"
-        : n === undefined
-          ? "本地记录"
-          : (filter.term || filter.start || filter.end ? "匹配 " : "本地 ") + n + " 条";
-      find("#pageNo").textContent =
-        n === undefined
-          ? "第 " + cursors.length + " 页"
-          : cursors.length + " / " + Math.max(1, Math.ceil(n / 80));
-      body.innerHTML =
-        lines
-          .map(
-            (x) => `<div class="history-line${x.id === contextId ? " focus-line" : ""}">
-      <div class="history-by"><b>${highlight(x.name)}${x.from === "bot" ? " · 自动" : ""}${x.preview ? " · 预览" : ""}</b>
-      <time>${stamp(x.time)}</time>${!contextId && n !== undefined ? `<button data-around="${x.id}">上下文</button>` : ""}</div>
-      <div>${highlight(x.text || "[图片]")}</div></div>`,
-          )
-          .join("") ||
-        `<p class="empty">${filter.term || filter.start || filter.end ? "没有匹配的本地消息，试试其他关键词或日期。" : "暂无本地记录，可以从 QQ 补取。"}</p>`;
-      if (contextId) find(".focus-line")?.scrollIntoView({ block: "center" });
-      else body.scrollTop = body.scrollHeight;
-    }
-    async function loadPage(next, query) {
-      const result = await request("history", { before: next.at(-1), filter: query });
-      if (!active()) return;
-      page = result;
-      cursors = next;
-      filter = { ...query, snapshot: page.snapshot };
-      contextId = undefined;
-      render(page.lines);
-    }
-    function inputs() {
-      return { term: keyword.value.trim(), start: start.value, end: end.value };
-    }
-    async function run(work) {
-      if (busy) return;
-      busy = true;
-      buttons();
-      info.textContent = "正在读取…";
-      try {
-        const tip = await work();
-        if (active()) info.textContent = tip || progress();
-      } catch (err) {
-        if (active()) info.textContent = friendly(err);
-      } finally {
-        busy = false;
-        if (active()) buttons();
-      }
-    }
-    async function fetchBatch(resume) {
-      const limit = Number(size.value);
-      let added = 0,
-        done = 0,
-        endReason = "";
-      stopping = false;
-      stop.hidden = limit === 1;
-      stop.disabled = false;
-      earlier.hidden = limit > 1;
-      try {
-        while (done < limit && !stopping && active()) {
-          info.textContent = `正在从 QQ 补取第 ${done + 1} 批，已新增 ${added} 条`;
-          const r = await request("syncHistory", { earlier: resume || done > 0 });
-          done++;
-          added += r.added;
-          if (!r.advanced) {
-            endReason = "未找到更早的消息。";
-            break;
-          }
-          if (r.valid < 50) {
-            endReason = "本批不足 50 条，可继续尝试。";
-            break;
-          }
-        }
-      } catch (err) {
-        endReason = friendly(err);
-      } finally {
-        stop.hidden = true;
-        earlier.hidden = false;
-      }
-      if (!active()) return;
-      if (done) {
-        await loadPage([undefined], inputs());
-        read();
-      }
-      return `新增 ${added} 条。${stopping ? "已停止。" : endReason || progress()}`;
-    }
-    find(".modalHead button").onclick = () => d.close();
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      run(() => loadPage([undefined], inputs()));
-    };
-    keyword.onsearch = () => {
-      if (!keyword.value) run(() => loadPage([undefined], inputs()));
-    };
-    find("#resetHistory").onclick = () => {
-      form.reset();
-      run(() => loadPage([undefined], inputs()));
-    };
-    older.onclick = () => run(() => loadPage([...cursors, page.lines[0].id], filter));
-    newer.onclick = () => run(() => loadPage(cursors.slice(0, -1), filter));
-    body.onclick = (e) => {
-      const target = e.target.closest("[data-around]");
-      if (!target) return;
-      run(async () => {
-        const id = Number(target.dataset.around);
-        const result = await request("historyContext", { id });
-        if (!active()) return;
-        previousTop = body.scrollTop;
-        contextId = id;
-        render(result.lines);
-        return "显示这条消息前后的本地记录，不受搜索条件限制。";
-      });
-    };
-    back.onclick = () => {
-      contextId = undefined;
-      render(page.lines);
-      body.scrollTop = previousTop;
-      buttons();
-      info.textContent = progress();
-    };
-    sync.onclick = () => run(() => fetchBatch(false));
-    earlier.onclick = () => run(() => fetchBatch(true));
-    stop.onclick = () => {
-      stopping = true;
-      stop.disabled = true;
-      info.textContent = "本批完成后停止";
-    };
-    clear.onclick = () => {
-      if (!confirm(`清空「${title}」在喵聊的全部本地聊天记录？QQ 原消息和小酥的记忆会保留。`)) return;
-      run(async () => {
-        await request("clearHistory", { confirm: scope });
-        if (!active()) return;
-        form.reset();
-        await loadPage([undefined], inputs());
-        read();
-        return "本地聊天记录已清空。";
-      });
-    };
-    d.onclose = () => {
-      closed = true;
-      d.classList.remove("history-modal");
-      d.replaceChildren();
-      d.onclose = null;
-    };
-    d.showModal();
-    run(() => loadPage([undefined], inputs()));
+    openHistory({ api, html, icon, friendly, scope: current, title: room.name,
+      connected: () => !!data.connected, refresh: read });
   };
   send.onclick = () => {
     const media = drafts.get(current)?.media;
@@ -586,6 +386,236 @@ export function mount(root, { api, friendly, html, icon, toast }) {
     document.querySelector("#dialog.history-modal")?.close();
     hideTray();
     clearInterval(timer);
-    drafts.clear();
   };
+}
+
+// 历史窗口始终绑定打开时的会话，关闭后留在原来的页面和滚动位置。
+export function openHistory({ api, html, icon, friendly, scope, title, author, connected, refresh }) {
+  const d = document.querySelector("#dialog");
+  const request = (action, payload = {}) => api("messages", { scope, action, ...payload });
+  d.classList.add("history-modal");
+  d.innerHTML = `<div class="modalHead"><h2>聊天记录</h2><button aria-label="关闭">${icon("close")}</button></div>
+  <p class="history-name">${html(title)} · ${scope.startsWith("g:") ? "群" : "QQ"} ${scope.slice(2)}</p>
+  ${author ? `<p class="byAuthor">只看 ${html(author.name)}（${html(author.id)}）的发言 · 仅含已确认账号的记录</p>` : ""}
+  <form class="history-search">
+    <div class="search">${icon("search")}<input type="search" placeholder="搜索消息或昵称" aria-label="搜索消息或昵称" maxlength="100" autocomplete="off"></div>
+    <button class="primary">搜索</button><button type="button" id="resetHistory">重置</button>
+    <div class="history-dates">
+      <input type="date" aria-label="开始日期" id="historyFrom"><span>至</span><input type="date" aria-label="结束日期" id="historyTo">
+    </div>
+  </form>
+  <div class="history-meta"><strong id="countHistory"></strong><button id="clearLocal">清空本地记录</button></div>
+  <div class="history-body"></div>
+  <div class="history-tools">
+    <button id="older">更早一页</button><span id="pageNo"></span><button id="newer">更新一页</button>
+    <button id="returnHistory" hidden>${icon("back")}返回搜索结果</button>
+  </div>
+  <div class="history-sync">
+    <select aria-label="每次补取上限"><option value="1">最多 50 条</option><option value="3">最多 150 条</option><option value="6">最多 300 条</option></select>
+    <button id="syncRecent" title="从 QQ 最新消息开始，重设本会话补取进度">补取最新</button><button id="syncOlder" title="从上次补取的位置继续">补取更早</button>
+    <button id="stopHistory" hidden>停止</button>
+  </div>
+  <small id="historyStatus" role="status"></small>`;
+  const find = (s) => d.querySelector(s),
+    body = find(".history-body"),
+    info = find("#historyStatus");
+  const older = find("#older"),
+    newer = find("#newer"),
+    sync = find("#syncRecent"),
+    earlier = find("#syncOlder"),
+    clear = find("#clearLocal"),
+    stop = find("#stopHistory"),
+    back = find("#returnHistory"),
+    form = find("form"),
+    keyword = find("input[type=search]"),
+    start = find("#historyFrom"),
+    end = find("#historyTo"),
+    size = find("select");
+  let cursors = [undefined],
+    page,
+    filter = {},
+    busy = false,
+    closed = false,
+    stopping = false,
+    contextId,
+    previousTop = 0;
+  const active = () => !closed && form.isConnected && d.open;
+  clear.hidden = !!author;
+  const stamp = (t) => new Date(t).toLocaleString("zh-CN", { hour12: false });
+  const progress = () =>
+    page?.through ? "上次补到 " + stamp(page.through) : "仅向 NapCat 请求当前会话，不调用模型。";
+  function buttons() {
+    const legacy = page && page.total === undefined;
+    for (const el of form.elements) el.disabled = busy || !!legacy;
+    const lock = busy || !!contextId;
+    older.disabled = lock || !page?.more;
+    newer.disabled = lock || cursors.length <= 1;
+    clear.disabled = !!author || lock || !page?.lines.length || !!(filter.term || filter.start || filter.end);
+    size.disabled = sync.disabled = lock || !connected() || !!legacy;
+    earlier.disabled = sync.disabled || !page?.through;
+    older.hidden = newer.hidden = find("#pageNo").hidden = !!contextId;
+    back.hidden = !contextId;
+    back.disabled = busy;
+    if (legacy) info.textContent = "请重启喵聊以启用新版搜索和补取。";
+  }
+  function highlight(text) {
+    const term = filter.term;
+    if (!term) return html(text);
+    const re = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
+    let out = "",
+      last = 0;
+    for (const match of text.matchAll(re)) {
+      out += html(text.slice(last, match.index)) + "<mark>" + html(match[0]) + "</mark>";
+      last = match.index + match[0].length;
+    }
+    return out + html(text.slice(last));
+  }
+  function render(lines) {
+    const n = page.total;
+    find("#countHistory").textContent = contextId
+      ? "上下文 · 前后各 5 条"
+      : n === undefined
+        ? "本地记录"
+        : (filter.term || filter.start || filter.end ? "匹配 " : "本地 ") + n + " 条";
+    find("#pageNo").textContent =
+      n === undefined
+        ? "第 " + cursors.length + " 页"
+        : cursors.length + " / " + Math.max(1, Math.ceil(n / 80));
+    body.innerHTML =
+      lines
+        .map(
+          (x) => `<div class="history-line${x.id === contextId ? " focus-line" : ""}">
+    <div class="history-by"><b>${highlight(x.name)}${x.from === "bot" ? " · 自动" : ""}${x.preview ? " · 预览" : ""}</b>
+    <time>${stamp(x.time)}</time>${!contextId && n !== undefined ? `<button data-around="${x.id}">上下文</button>` : ""}</div>
+    <div>${highlight(x.text || "[图片]")}</div></div>`,
+        )
+        .join("") ||
+      `<p class="empty">${filter.term || filter.start || filter.end ? "没有匹配的本地消息，试试其他关键词或日期。" : "暂无本地记录，可以从 QQ 补取。"}</p>`;
+    if (contextId) find(".focus-line")?.scrollIntoView({ block: "center" });
+    else body.scrollTop = body.scrollHeight;
+  }
+  async function loadPage(next, query) {
+    const result = await request("history", { before: next.at(-1), filter: query });
+    if (!active()) return;
+    page = result;
+    cursors = next;
+    filter = { ...query, snapshot: page.snapshot };
+    contextId = undefined;
+    render(page.lines);
+  }
+  function inputs() {
+    return { term: keyword.value.trim(), start: start.value, end: end.value, author: author?.id };
+  }
+  async function run(work) {
+    if (busy) return;
+    busy = true;
+    buttons();
+    info.textContent = "正在读取…";
+    try {
+      const tip = await work();
+      if (active()) info.textContent = tip || progress();
+    } catch (err) {
+      if (active()) info.textContent = friendly(err);
+    } finally {
+      busy = false;
+      if (active()) buttons();
+    }
+  }
+  async function fetchBatch(resume) {
+    const limit = Number(size.value);
+    let added = 0,
+      done = 0,
+      endReason = "";
+    stopping = false;
+    stop.hidden = limit === 1;
+    stop.disabled = false;
+    earlier.hidden = limit > 1;
+    try {
+      while (done < limit && !stopping && active()) {
+        info.textContent = `正在从 QQ 补取第 ${done + 1} 批，已新增 ${added} 条`;
+        const r = await request("syncHistory", { earlier: resume || done > 0 });
+        done++;
+        added += r.added;
+        if (!r.advanced) {
+          endReason = "未找到更早的消息。";
+          break;
+        }
+        if (r.valid < 50) {
+          endReason = "本批不足 50 条，可继续尝试。";
+          break;
+        }
+      }
+    } catch (err) {
+      endReason = friendly(err);
+    } finally {
+      stop.hidden = true;
+      earlier.hidden = false;
+    }
+    if (!active()) return;
+    if (done) {
+      await loadPage([undefined], inputs());
+      refresh();
+    }
+    return `新增 ${added} 条。${stopping ? "已停止。" : endReason || progress()}`;
+  }
+  find(".modalHead button").onclick = () => d.close();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    run(() => loadPage([undefined], inputs()));
+  };
+  keyword.onsearch = () => {
+    if (!keyword.value) run(() => loadPage([undefined], inputs()));
+  };
+  find("#resetHistory").onclick = () => {
+    form.reset();
+    run(() => loadPage([undefined], inputs()));
+  };
+  older.onclick = () => run(() => loadPage([...cursors, page.lines[0].id], filter));
+  newer.onclick = () => run(() => loadPage(cursors.slice(0, -1), filter));
+  body.onclick = (e) => {
+    const target = e.target.closest("[data-around]");
+    if (!target) return;
+    run(async () => {
+      const id = Number(target.dataset.around);
+      const result = await request("historyContext", { id });
+      if (!active()) return;
+      previousTop = body.scrollTop;
+      contextId = id;
+      render(result.lines);
+      return "显示这条消息前后的本地记录，不受搜索条件限制。";
+    });
+  };
+  back.onclick = () => {
+    contextId = undefined;
+    render(page.lines);
+    body.scrollTop = previousTop;
+    buttons();
+    info.textContent = progress();
+  };
+  sync.onclick = () => run(() => fetchBatch(false));
+  earlier.onclick = () => run(() => fetchBatch(true));
+  stop.onclick = () => {
+    stopping = true;
+    stop.disabled = true;
+    info.textContent = "本批完成后停止";
+  };
+  clear.onclick = () => {
+    if (!confirm(`清空「${title}」在喵聊的全部本地聊天记录？QQ 原消息和小酥的记忆会保留。`)) return;
+    run(async () => {
+      await request("clearHistory", { confirm: scope });
+      if (!active()) return;
+      form.reset();
+      await loadPage([undefined], inputs());
+      refresh();
+      return "本地聊天记录已清空。";
+    });
+  };
+  d.onclose = () => {
+    closed = true;
+    d.classList.remove("history-modal");
+    d.replaceChildren();
+    d.onclose = null;
+  };
+  d.showModal();
+  run(() => loadPage([undefined], inputs()));
 }

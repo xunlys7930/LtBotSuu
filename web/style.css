@@ -25,7 +25,7 @@ p {
   margin: 0;
 }
 body {
-  padding-bottom: 105px;
+  padding-bottom: 28px;
 }
 button,
 input,
@@ -104,9 +104,7 @@ header {
   background: #fff;
   border-bottom: 1px solid var(--line);
 }
-.bar,
 .brand,
-nav,
 #link,
 .intro .title,
 .metrics,
@@ -124,10 +122,6 @@ footer .shell,
   display: flex;
   align-items: center;
 }
-.bar {
-  height: 74px;
-  gap: 46px;
-}
 .brand {
   font-size: 23px;
   letter-spacing: 1px;
@@ -136,33 +130,6 @@ footer .shell,
 }
 .brand svg {
   width: 39px;
-}
-nav {
-  gap: 10px;
-  height: 100%;
-}
-nav button {
-  height: 100%;
-  border: none;
-  position: relative;
-  border-radius: 0;
-  background: transparent;
-  color: #675f73;
-  font-weight: 600;
-  padding: 0 14px;
-}
-nav button.chosen {
-  color: var(--pink);
-}
-nav button.chosen:after {
-  content: "";
-  background: var(--primary);
-  height: 3px;
-  border-radius: 3px;
-  position: absolute;
-  bottom: 0;
-  left: 14px;
-  right: 14px;
 }
 #link {
   margin-left: auto;
@@ -719,15 +686,6 @@ dialog::backdrop {
   margin-top: 20px;
 }
 @media (max-width: 1000px) {
-  .bar {
-    gap: 16px;
-  }
-  nav {
-    gap: 0;
-  }
-  nav button {
-    padding: 0 9px;
-  }
   .banner img {
     right: 0;
     width: 31%;
@@ -744,22 +702,6 @@ dialog::backdrop {
   }
 }
 @media (max-width: 840px) {
-  .bar {
-    height: auto;
-    flex-wrap: wrap;
-    padding-top: 12px;
-    gap: 8px;
-  }
-  nav {
-    order: 3;
-    width: 100%;
-    overflow: auto;
-    height: 48px;
-  }
-  nav button {
-    flex: 1;
-    font-size: 13px;
-  }
   .brand svg {
     width: 32px;
   }
@@ -903,15 +845,6 @@ dialog::backdrop {
   .detailHead .switch {
     flex-shrink: 0;
   }
-  .bar {
-    gap: 4px;
-  }
-  .bar nav button {
-    padding: 0 10px;
-  }
-  .bar nav .icon {
-    display: none;
-  }
   footer .shell {
     gap: 7px;
     height: 68px;
@@ -924,9 +857,6 @@ dialog::backdrop {
     padding: 0 11px;
     font-size: 13px;
     min-height: 40px;
-  }
-  body {
-    padding-bottom: 84px;
   }
 }
 @media (max-width: 380px) {
@@ -1004,17 +934,6 @@ dialog::backdrop {
   background: #d84462;
 }
 @media (max-width: 640px) {
-  .bar nav {
-    gap: 2px;
-  }
-  .bar nav button {
-    padding: 0 2px;
-    font-size: clamp(11px, 3.2vw, 13px);
-  }
-  nav button.chosen:after {
-    left: 3px;
-    right: 3px;
-  }
   .detailEnd span {
     width: 100%;
   }
@@ -1084,16 +1003,6 @@ dialog::backdrop {
     transition: none !important;
   }
 }
-@media (min-width:841px) and (max-width:1130px) {
- .bar { gap:18px }
- nav{gap:0}
- nav button{padding:0 8px}
-}
-@media (min-width:841px) and (max-width:975px) {
- nav .icon{display:none}
-}
-body.messaging {padding:0}
-.messaging .banner,.messaging footer,.messaging #preview,.messaging #warning{display:none}
 .inbox {
  display:grid; grid-template-columns:minmax(260px,29%) minmax(0,1fr);
  background:#fff; border-radius:18px; border:1px solid var(--line);
@@ -1208,9 +1117,6 @@ body.messaging {padding:0}
 }
 
 /* 知识库 */
-.bar nav { min-width:0; overflow-x:auto; scrollbar-width:thin }
-.library .banner,.library footer,.library #preview {display:none}
-.library {padding-bottom:24px}
 .kb {scroll-margin-top:110px}
 .kbTop,.kbActions,.kbPage,.kbCats,.kbCheck {display:flex;align-items:center;gap:10px}
 .kbTop {justify-content:space-between;flex-wrap:wrap;margin:28px 0 20px}
