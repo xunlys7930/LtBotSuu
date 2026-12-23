@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import sharp from "sharp";
+import { at, fake, group, reply, say, until } from "./fake.ts";
+import { answerParts, RecentAnswers } from "../src/answers.ts";
+
+const sendText=(s:string,user=1111,g=10)=>group([at,say(s)],g,user);
+const sentText=(x:any)=>x.params.message.find((p:any)=>p.type==="text")?.data.text;
+
+test("解题回复保留 140 字和 500 字之后的内容，长证明按段发完，引用中间段能接回整条",async t=>{
+  const f=await fake(t);
+  const proof="欸，先找它和横轴的交点呀～\n"+"令 g(x) = x² − 1，观察单调区间。\n".repeat(83)+"所以正根只有 1，证完啦！";
+  f.sim.output.reply=proof;
+  f.push(sendText("请证明图中的命题"));
+  await f.idle();
+  assert.ok(f.sent.length>=3);
+  assert.equal(f.sent.map(sentText).join(""),proof);
+  assert.ok(f.sent.every(x=>Array.from(sentText(x)).length<=900));
+  assert.equal(f.requests[0].context.lesson,true);
+  assert.equal(f.requests[0].context.canSplit,false);
+  assert.match(f.requests[0].data.instructions,/保留当前角色的口吻/);
+  assert.deepEqual(f.requests[0].context.stickers,[]);
+  f.sim.output.reply="接上这里～";
+  f.push(group([reply(1002),say("这一步怎么来的")]));
+  await f.idle();
+  const c=f.requests.at(-1).context;
+  assert.equal(c.messages[0].replyTo,proof);
+  assert.equal(c.history.at(-1).answer,proof);
+  const combined="a\u0301".repeat(1002);
+  assert.deepEqual(answerParts(combined),["a\u0301".repeat(900),"a\u0301".repeat(102)]);
+});
+
+test("模拟讲题，旁人提醒证明截断，原提问者发截图并追问，原题图只回给本人",async t=>{
+  const f=await fake(t,{watch:true,vision:true});
+  const png=async(background:string)=>sharp({create:{width:1800,height:300,channels:3,background}}).png().toBuffer();
+  const red=await png("red"),blue=await png("blue");
+  const url="https://gchat.qpic.cn/";
+  const fetchReal=fetch;
+  t.mock.method(globalThis,"fetch",async(input:string,init:RequestInit)=>{
+    if (input.startsWith(url)) return new Response(new Uint8Array(input===url+"red"?red:blue));
+    return fetchReal(input,init);
+  });
+  const image=(id:string)=>({type:"image",data:{url:url+id}});
+  f.bot.db.note("g:10","1111","原提问者的私人偏好",f.bot.now());
+  f.sim.output.reply="比较这两项就有 h(x) ≤ 4 min(";
+  f.push(group([at,image("red"),say("请证明图中的命题")]));
+  await f.idle();
+  const first=f.requests[0].data.input[0].content[1];
+  assert.equal(first.detail,"high");
+  assert.equal((await sharp(Buffer.from(first.image_url.split(",")[1],"base64")).metadata()).width,1280);
+  f.advance(41000);
+  f.sim.output.reply="欸，刚才那一步没显示全呀。这里要取 x 和 1−x 中较小的那个。";
+  f.push(group([say("小酥，你刚才那条回答没写完")],10,7777));
+  await f.idle();
+  const other=f.requests.at(-1);
+  assert.equal(other.context.recentAnswer.audience,"同群另一位群友");
+  assert.match(other.context.recentAnswer.text,/4 min\($/);
+  assert.ok(other.context.lesson);
+  assert.equal(other.data.input[0].content.length,1);
+  assert.doesNotMatch(JSON.stringify(other.context),/私人偏好|请证明图中的命题|1111/);
+  assert.match(other.data.instructions,/本条写完/);
+  f.advance(35000);
+  f.sim.output.reply="把上界在区间上积分，就能继续往下推啦。";
+  f.push(group([at,image("blue"),say("后续呢")]));
+  await f.idle();
+  const follow=f.requests.at(-1);
+  assert.equal(follow.context.recentAnswer.audience,"当前发言者");
+  assert.equal(follow.context.originalProblem,true);
+  const parts=follow.data.input[0].content;
+  assert.equal(parts.length,3);
+  assert.ok(parts[1].image_url===first.image_url && parts[2].image_url!==first.image_url);
+  f.advance(79000);
+  f.push(group([say("原题的条件已经给过了")]));
+  await f.idle();
+  assert.equal(f.requests.length,4);
+  assert.equal(f.requests.at(-1).context.originalProblem,true);
+  assert.ok(f.requests.at(-1).data.input[0].content[1].image_url===first.image_url);
+  f.push(sendText("这条消息没发完",7777,20));
+  await f.idle();
+  assert.equal(f.requests.at(-1).context.recentAnswer,undefined);
+});
+
+test("解题途中单独 @ 不重复应声，讲完有追问仍能续聊",async t=>{
+  const f=await fake(t,{watch:true});
+  f.sim.wait=110;
+  f.sim.output.reply="所以 g′(y)>0，函数在这里严格递增。";
+  f.push(sendText("证明这个吧"));
+  await until(()=>f.requests.length===1);
+  f.push(group([at]));
+  await f.idle();
+  assert.equal(f.sent.length,1);
+  f.advance(15000);
+  f.push(group([say("刚才好像被截断了")]));
+  await f.idle();
+  assert.equal(f.requests.length,2);
+  assert.equal(f.requests[1].context.recentAnswer.text,f.sim.output.reply);
+  assert.equal(f.requests[1].context.lesson,true);
+});
+
+test("只用同群已确认发出的文字，局部失败不把未发部分写进聊天历史",async t=>{
+  const f=await fake(t);
+  const send=f.bot.send;
+  let n=0;
+  f.bot.send=async(scope,parts)=>++n===2 ? undefined : send(scope,parts);
+  f.sim.output.reply="证明的第一步。\n".repeat(110)+"未送达的结尾".repeat(80);
+  f.push(sendText("这题怎么做"));await f.idle();
+  assert.equal(f.sent.length,1);
+  f.sim.output.reply="后面是这一步";
+  f.push(group([reply(1001),say("你给他回复的证明没发完")],10,2222));
+  await f.idle();
+  const ref=f.requests.at(-1).context.recentAnswer;
+  assert.equal(ref.text,sentText(f.sent[0]));
+  assert.equal(ref.interrupted,true);
+  assert.doesNotMatch(ref.text,/未送达的结尾/);
+  assert.equal(f.bot.getRoom("g:10").threads.get("1111")?.history.at(-1)?.answer,ref.text);
+});
+
+test("回指优先引用，过期、敏感回答、撤销和无关截断提示不传给其他人",()=>{
+  const recent=new RecentAnswers();
+  const entry={users:["a"],text:"第一份解答",ids:["1"],at:1000,lesson:true,interrupted:false};
+  recent.add(entry);recent.add({...entry,ids:["2"],text:"第二份解答"});
+  assert.equal(recent.find("b","没说完","1")?.context.text,entry.text);
+  assert.equal(recent.find("b","没说完","9"),undefined);
+  assert.equal(recent.find("b","我的消息被截断了",""),undefined);
+  recent.add({...entry,text:"验证码",ids:["3"]});
+  assert.equal(recent.find("b","截断了","3"),undefined);
+  recent.forget("a");
+  assert.equal(recent.find("b","截断了","1"),undefined);
+  recent.add(entry);recent.prune(601001,1800000);
+  assert.equal(recent.find("b","没说完",""),undefined);
+});

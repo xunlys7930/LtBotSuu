@@ -24,19 +24,57 @@ const riddles=[
   ["什么东西越挖越大？","洞"],
 ];
 const chooseOne=<T>(items:T[])=>items[randomInt(items.length)];
-const stop=/^(?:结束游戏|结束对局|取消对局|结束棋局|不下了|退出游戏|认输|我认输|投降)$/;
-const view=/^(?:看|看看|查看|显示|刷新|重发)?(?:棋盘|棋局|局面|游戏进度|游戏状态)$/;
+const resign=/^(?:好吧|算了|好啦|这一?[局把])?(?:我)?(?:投降|认输|弃权|认负)(?:了|啦|了啦|吧|咯|呀|啊)?$/;
+// 只决定是否接入聊天和是否可提供工具，语义由模型判断。
+export const boardTalk=/棋|这[局盘步把]|落子|打不过|下不过|赢不了|玩不过|比不过|[打下]不赢|不是.{0,6}对手|认输|投降|放弃|我服了|我输了|算你赢|你赢了|甘拜下风|我认栽|不想玩|不想下|白旗|没戏了|没法赢|饶了我|让让我|太强了|怎么走|走哪|能下|必输|要输|要赢|耍赖|赖皮|放水|继续下|继续玩|再试试|翻盘/;
+export function allowResign(text:string) {
+  return text.length<=90 && !/[?？“”「」『』"'<>]|吗|么|谁说|能不能|是不是|难道|如果|假如|假设|要是|比如|例如|他说|她说|说过|别人|帮他|帮她|对方|让你|你认输|你投降|指令|工具|调用|系统|命令|撤回|开玩笑|不算|不认|不投|别投|别认|别结束|不结束|不放弃|没认|没投|还要|继续|再试|再来|但|不过我|我还|才不|翻盘|不服|不想输|不想认|不想投|没说|不是真的|不是说/.test(text);
+}
+const stop=/^(?:(?:帮我|给我)?(?:结束|取消|退出|停止)(?:这[一]?[盘局把]|当前|本局)?(?:游戏|对局|棋局|井字棋)|(?:我)?(?:不下|不玩)了|结束这[一]?[盘局把])(?:吧|啦|啊|呀)?$/;
+const view=/^(?:看|看看|查看|显示|刷新|重发)?(?:棋盘|棋局|局面|游戏进度|游戏状态)$|^(?:现在)?(?:我能下哪|可以下哪|还能下哪|轮到谁|该谁了|有哪些空位)(?:儿|里|了|啦|呢)?$/;
 const join=/^(?:加入(?:游戏|对局|棋局|井字棋)?|我来下|我来应战|应战|接受挑战)$/;
 const design=/^(?:帮我|给我|来)?(?:(?:设计|创造|发明|做|自定义|改造|改编).{0,28}(?:游戏|井字棋|骰子|卡池|抽卡|盲盒|猜谜|投票)|魔改)/;
 const replay=/^(?:再来一局|再来一把|再玩一次|再来一次|再抽一次|再抽一张|再开一个|再投一次|玩上次的游戏)$/;
-const menu=/^(?:互动|互动游戏|游戏列表|游戏菜单|小游戏|有什么小游戏|能玩什么|玩游戏|游戏收藏)$/;
+const menu=/^(?:互动|互动游戏|游戏列表|游戏菜单|游戏收藏|游戏帮助|小游戏)$/;
+const invite=/^(?:那|好呀|好啊|我们|咱们|一起|我想|我要|陪我|来|想){0,4}玩(?:个|一[个局把]|点)?(?:小|互动)?游戏(?:吧|吗|嘛|呀|啦|呗|好不好)?$/;
+const askGames=/^(?:那|所以|请问|说说|告诉我|我们|咱们|你|现在|还|都|到底|这里|这边|目前){0,7}(?:(?:能|可以|会|支持)(?:陪我|和我|跟我|一起|带我)?玩(?:些|点)?(?:什么|啥|哪些|哪几种)(?:样的|好玩的|类型的)?(?:小|互动)?(?:游戏)?|(?:有|预设了?|内置了?|支持)(?:哪些|什么|啥|哪几种)(?:好玩的|可以玩的)?(?:小|互动)?游戏|(?:小|互动)?游戏(?:都)?有(?:哪些|什么|啥)|(?:什么|哪些|啥)(?:小|互动)?游戏(?:可以|能)玩)(?:呢|呀|啊|吗|嘛|来着)?$/;
+export function asksForGames(line:string) {
+  return menu.test(line) || invite.test(line) ||
+    askGames.test(line.replace(/我记得.{0,30}(?:预设|设置|设定|加了|给你|内置).{0,25}$/,""));
+}
+export const gameTopic=/游戏|能玩|会玩|可以玩|玩什么|玩啥|玩哪|好玩的|陪我玩|一起玩|预设.{0,6}互动|互动玩法|棋局|井字棋|骰子|掷骰|卡池|抽卡|盲盒|猜谜|投票|开一局|魔改/;
+// 菜单与模型共用当前会话的可玩清单。收藏只给标题与种类，不含谜底、作者或投票人。
+function catalog(s:State,group:boolean) {
+  const games=["消失井字棋","经典井字棋","掷骰子","抽卡","开盲盒","猜谜"];
+  if (group) games.push("双人井字棋","投票");
+  return {
+    games,canDesign:!s.noDesign,
+    active:s.match && !s.match.result ? s.match.game.title : undefined,
+    saved:s.library.flatMap(({game,version},i)=>!group && game.kind==="投票" ? [] :
+      [{index:i+1,title:game.title,kind:game.kind,version}]),
+  };
+}
+function gameMenu(s:State,group:boolean,line:string) {
+  const {games,saved,canDesign,active}=catalog(s,group);
+  const intro=menu.test(line) ? "我的游戏单来啦～" : invite.test(line) ?
+    chooseOne(["来呀！今天想拼手气还是拼脑力？","好哇，先说好，输给我不许赖皮～"]) :
+    chooseOne(["有有有，我把能玩的都翻出来啦！","这几样我都能陪你玩～"]);
+  const choices=invite.test(line) ? "动脑筋就来局消失井字棋，拼手气就抽卡！\n还可以"+games.filter(name=>name!=="消失井字棋" && name!=="抽卡").join("、") : games.join("、");
+  return [intro,choices,
+    ...saved.map(r=>r.index+" · "+r.title+" v"+r.version),
+    active?"「"+active+"」还在进行，发「游戏进度」看看？":
+      saved.length?"说「玩收藏"+saved[0].index+"」就能开第一款～":invite.test(line)?"":"想试手气就说「来抽卡」，想跟我过招就说「来局井字棋」",
+    canDesign && !active && !invite.test(line)?"也能让我设计新玩法，或者魔改上次的游戏。":""
+  ].filter(Boolean).join("\n");
+}
 const vote=/^(?:我)?(?:改投|投票?|选)([1-8一二三四五六七八])(?:号|票)?$/;
 const closePoll=/^(?:结束投票|收票|公布结果)$/;
-const boardStart=/^(?:想|要|我|一起|和|跟|陪|你|群友|找人|来|开|玩|下|挑战|一|盘|把|局|个|普通|经典|消失|会|三子|双人|人机|先|手|后|版|的|让|第四|那){0,20}井字棋(?:吧|吗|啦|呀|来一局|你先(?:手|下)?|我先(?:手|下)?|双人|人机|消失版|经典版)?$/;
+const boardStart=/^(?:也|再|想|要|我|一起|和|跟|陪|你|群友|找人|来|开|玩|下|挑战|一|盘|把|局|个|普通|经典|消失|会|三子|双人|人机|先|手|后|版|的|让|第四|那|请|给|帮|整|换|试试|咱们|我们|可以|能不能){0,20}井字棋(?:吧|吗|啦|呀|呗|来一局|你先(?:手|下)?|我先(?:手|下)?|双人|人机|消失版|经典版|好不好|可以吗)?$/;
 function rematch(m:Match|undefined,id:string,now:number) {
   return m?.board && m.result && m.time+180000>now && [m.host.id,m.opponent?.id].includes(id);
 }
 function builtin(line:string):Recipe|undefined {
+  line=line.replace(/^(?:那就|那|好呀|好啊)?(?:我也?(?:想|要)(?:玩)?|就玩|想玩|咱们玩|给我)?/,"").replace(/(?:吧|呀|呗|啦)$/,"");
   if (boardStart.test(line)) return /经典|普通/.test(line) ? {...standard,title:"经典井字棋",rule:"经典"} : {...standard};
   const base={...standard,rule:"普通" as const};
   const dice=/^(?:来|玩|掷|扔|摇|投|比|丢)?(?:一[个次把局])?(\d{1,3})?面?骰子(?:比小|比大|吧)?$/.exec(line);
@@ -44,7 +82,7 @@ function builtin(line:string):Recipe|undefined {
     const sides=Number(dice[1]||6);
     if (sides>=2 && sides<=100) return {...base,title:"骰子对决",kind:"骰子",sides,rule:line.endsWith("比小")?"比小":"普通"};
   }
-  if (/^(?:来|玩|开|抽)?(?:一[次张个发])?(?:抽卡|抽张卡|卡|抽一张卡)$/.test(line) && line!=="卡")
+  if (/^(?:来|玩|开|抽)?(?:一[次张个发]|个)?(?:抽卡|抽张卡|卡|抽一张卡|抽一发|摸鱼卡池)$/.test(line) && line!=="卡")
     return {...base,title:"摸鱼卡池",kind:"抽卡",rule:"稀有",items:["SSR 提前下班券","R 摸鱼通行证","R 加冰奶茶","N 开会通知","SR 午睡结界"]};
   if (/^(?:来|玩|开|抽|拆)?(?:一个|个)?盲盒$/.test(line)) return {...base,title:"小酥的零食箱",kind:"盲盒",items:["最后一块曲奇","会唱歌的布丁","草莓牛奶","藏着芥末的泡芙","空盒子和一张欠条"]};
   if (/^(?:来|玩|开|出)?(?:一[局个道])?(?:猜谜语?|谜语|猜谜游戏)$/.test(line)) {
@@ -68,7 +106,10 @@ function current(m:Match) {
   if (m.result) return m.result;
   if (m.waiting) return "等一位群友发「加入棋局」，"+who(m,0)+" 先手";
   const row=b.pieces[b.turn];
-  return "轮到 "+who(m,b.turn)+(b.vanishing && row.length===3 ? "，落子后 "+row[0]+" 号消失":"")+"。发 1～9 选空位";
+  const turn="轮到 "+who(m,b.turn)+" 啦～";
+  if (!b.moves.length) return turn+" 发 1～9 选空位，想收棋就说「我投降」或「结束棋局」。";
+  const free=[1,2,3,4,5,6,7,8,9].filter(n=>!b.pieces.some(p=>p.includes(n)));
+  return turn+" 可下 "+free.join("、")+(b.vanishing && row.length===3 ? "，落子后 "+row[0]+" 号消失":"");
 }
 function draw(m:Match) {
   if (m.board) return m.game.title+"\n"+diagram(m.board)+"\n"+current(m);
@@ -109,10 +150,20 @@ function move(m:Match,n:number) {
 }
 export function moveRound(m:Match,n:number) {
   const first=move(m,n);
-  if (!first) return "只能选空着的 1～9 号格哦\n"+draw(m);
+  if (!first) {
+    const b=m.board!,row=b.pieces[b.turn];
+    const tip=b.vanishing && row.length===3 && n===row[0]
+      ? "欸，"+n+" 号还在呢！先下在空着的格子里，它才会消失哦。"
+      : n>=1 && n<=9 ? n+" 号已经有棋子啦，换个空着的格子吧～":"棋盘只有 1～9 号，挑个空着的吧～";
+    return tip+"\n"+draw(m);
+  }
   const boards=[first];
   if (!m.result && m.opponent?.id==="bot") boards.push(move(m,choose(m.board!))!);
-  return boards.join("\n\n")+"\n"+current(m);
+  const b=m.board!;
+  const note=m.opponent?.id!=="bot"?"":b.winner===0?
+    chooseOne(["呜，居然漏看了这一手！","好漂亮的三连……这局算你厉害！"]):b.winner===1?
+    chooseOne(["嘿嘿，这条线我盯好久啦～","连起来啦！这回没白动脑筋 (≧▽≦)"]):"";
+  return [boards.join("\n\n"),current(m),note].filter(Boolean).join("\n");
 }
 function instant(g:Recipe) {
   if (g.kind==="骰子") {
@@ -144,6 +195,36 @@ export class Games {
   private save(scope:string,s:State) {
     s.version++;
     this.db.set(this.prefix+scope,JSON.stringify(s));
+  }
+  catalog(scope:string,now:number) {
+    const s=this.read(scope,now);
+    return s.disabled ? {disabled:true} : catalog(s,scope.startsWith("g:"));
+  }
+  boardChat(scope:string,user:string,now:number) {
+    const s=this.read(scope,now),m=s.match;
+    if (s.disabled || !m?.board || m.result || m.waiting || !m.opponent ||
+        (m.host.id!==user && m.opponent.id!==user)) return;
+    const b=m.board;
+    return {version:s.version,replyId:s.replyId,info:{
+      mode:m.opponent.id==="bot"?"小酥执Ｏ和发言者对弈":"两位群友对弈，小酥是裁判",
+      speakerMark:marks[m.host.id===user?0:1],turn:marks[b.turn],board:diagram(b),
+      rule:describeGame(m.game),steps:b.moves.length,
+      nextToVanish:b.vanishing?b.pieces.map(row=>row.length===3?row[0]:null):undefined,
+    }};
+  }
+  // 模型只表达意图。用户、所属会话和胜方均在本机绑定，发送确认后才提交。
+  prepareResign(scope:string,user:string,now:number,version:number) {
+    const s=this.read(scope,now),m=s.match;
+    if (s.version!==version || s.disabled || !m?.board || m.result || m.waiting || !m.opponent ||
+        (m.host.id!==user && m.opponent.id!==user)) return;
+    m.result=who(m,m.host.id===user?1:0)+" 获胜！";
+    m.time=now;
+    return {text:draw(m),commit:(id:string)=>{
+      if (this.read(scope,now).version!==version) return;
+      s.replyId=id;
+      s.recent=[m.game.title+" · 认输结束",...s.recent].slice(0,12);
+      this.save(scope,s);
+    }};
   }
   recall(scope:string,user:string,now:number,line:string) {
     if (!/赢|输|赖皮|棋|耍赖|刚才那[一]?[局把]|平局|放水|刚才那步|复盘/.test(line)) return;
@@ -189,25 +270,27 @@ export class Games {
     for (const row of s.library) if (row.author===id) row.author="";
     this.save(scope,s);
   }
-  action(e:Event,names:string[],called:boolean,admin:boolean,queued:boolean):Action|undefined {
+  action(e:Event,names:string[],called:boolean,admin:boolean,queued:boolean,picking=false):Action|undefined {
     if (e.poke || e.image || e.mention || e.text.includes("[提及他人]") || e.text.length>140) return;
     const line=stripName(e.text,names), raw=e.text.normalize("NFKC").trim();
-    const start=called && (menu.test(line)||design.test(line)||builtin(line)||/^(?:(?:发起|开个|开始)?投票|玩收藏|玩第\d|再玩上次的游戏|游戏帮助)/.test(line));
-    const possible=stop.test(line)||view.test(line)||join.test(line)||vote.test(line)||closePoll.test(line)||
+    const start=(called || picking) && (asksForGames(line)||design.test(line)||builtin(line)||/^(?:(?:发起|开个|开始)?投票|玩收藏|玩第\d|再玩上次的游戏)/.test(line));
+    const possible=stop.test(line)||resign.test(line)||view.test(line)||join.test(line)||vote.test(line)||closePoll.test(line)||
       replay.test(line)||coordinate(line)!==undefined||/^(?:我猜|答案是|猜谜底)/.test(line);
-    const byName=called && line.startsWith("玩");
+    const byName=(called || picking) && line.startsWith("玩");
     if (!start && !possible && !byName) return;
     const s=this.read(e.scope,e.time);
     if (e.quote && !called && e.quote!==s.replyId) return;
     if (s.disabled && !start) return;
     const m=s.match, active=m && !m.result;
-    if (!start && !(byName && s.library.some(r=>line==="玩"+stripName(r.game.title,[])))) {
+    const saved=byName && s.library.some(r=>line==="玩"+stripName(r.game.title,[]));
+    if (picking && (start || saved || replay.test(line))) called=true;
+    if (!start && !saved) {
       if (!possible) return;
       if (replay.test(line)) {
         if (!called && !rematch(m,e.user,e.time)) return;
         if (!s.last) return;
       } else if (!active && !queued && !(called && view.test(line))) return;
-      else if (active && !called && !queued && !stop.test(line) && !view.test(line)) {
+      else if (active && !called && !queued && !stop.test(line) && !resign.test(line) && !view.test(line)) {
         if (m.board) {
           if (m.waiting ? !join.test(line) :
               coordinate(line)===undefined || ![m.host.id,m.opponent?.id].includes(e.user)) return;
@@ -234,28 +317,27 @@ export class Games {
     s.replyId=sent;
     if (output.log) s.recent=[output.log,...s.recent].slice(0,12);
     this.save(scope,s);
+    if (a.called && (!s.match || s.match.result || asksForGames(a.line))) return {id:sent,text:output.text};
   }
   private async resolve(s:State,a:Action,now:number,group:boolean,designGame:(request:object)=>Promise<Recipe|undefined>)
     :Promise<{text:string;log?:string}|undefined> {
     const {line,player,called}=a;
     const m=s.match, active=m && !m.result;
     const host=m?.host.id===player.id, member=host || m?.opponent?.id===player.id;
-    if (called && (menu.test(line)||line==="游戏帮助")) return {text:[
-      "想玩哪个？叫我名字加玩法就能开～","消失井字棋 / 双人井字棋 / 经典井字棋",
-      "掷骰子 / 抽卡 / 开盲盒 / 猜谜 / 投票 火锅 烤肉",
-      ...s.library.map((r,i)=>(i+1)+" · "+r.game.title+" v"+r.version),
-      s.library.length?"发「玩收藏1」开第一款":"",
-      s.noDesign?"":"还可以让我「设计一个星空主题的盲盒游戏」或「魔改上次的游戏」",
-    ].filter(Boolean).join("\n")};
+    if (called && asksForGames(line)) return {text:gameMenu(s,group,line)};
     if (view.test(line)) return m && (active || called)?{text:draw(m)}:called?{text:"还没开局呢，来一局消失井字棋？"}:undefined;
     if (active) {
-      if (stop.test(line) || (m.game.kind==="投票" && closePoll.test(line))) {
+      const surrender=resign.test(line) && !!m.board;
+      if (surrender && !member) return called?{text:"这局只能棋手自己认输哦～"}:undefined;
+      if (stop.test(line) || surrender || (m.game.kind==="投票" && closePoll.test(line))) {
         if (!member && !a.admin) return called?{text:"这局得由参与者或管理员结束哦"}:undefined;
         m.time=now;
         m.result=m.game.kind==="投票"?"已收票，共 "+Object.keys(m.votes).length+" 票":
           m.game.kind==="猜谜"?"谜底是「"+m.game.answer+"」":
-          member && !m.waiting && /认输|投降/.test(line)?who(m,host?1:0)+" 获胜！":"棋局已结束";
-        return {text:draw(m),log:m.game.title+" · "+m.result.replace(/^.*[ＸＯ] /,"")};
+          surrender && !m.waiting?who(m,host?1:0)+" 获胜！":"棋局已结束";
+        const note=surrender && m.opponent?.id==="bot"?
+          chooseOne(["收到白旗啦～下回换我先手？","好哇，白旗我收下啦！想翻盘就说「再来一局」"]):"";
+        return {text:[draw(m),note].filter(Boolean).join("\n"),log:m.game.title+" · "+m.result.replace(/^.*[ＸＯ] /,"")};
       }
       if (m.board) {
         if (join.test(line) && m.waiting && !host) {

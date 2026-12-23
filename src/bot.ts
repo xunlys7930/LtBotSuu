@@ -17,11 +17,13 @@ import { requestedName } from "./names.ts";
 import { Discussion, discussionUsers, encodeDiscussion, opening, publicLine, related } from "./discussion.ts";
 import { Relationships, persistNote } from "./relationships.ts";
 import type { Sources } from "./observations.ts";
-import { Games, type Action } from "./games.ts";
+import { Games, asksForGames, gameTopic, boardTalk, allowResign, type Action } from "./games.ts";
+import { RecentAnswers, answerParts, teaching, cutFeedback } from "./answers.ts";
 
 type Turn = { question: string; answer: string };
 type Thread = {
   until: number;
+  gameUntil?:number;
   displayName?: string;
   keyStage?: KeyStage;
   feeling?: Feeling;
@@ -32,6 +34,7 @@ type Thread = {
   covered: number;
 };
 type Incoming = Event & {
+  boardVersion?:number;
   followUp?: boolean; jokeOnly?: boolean; nameRequest?: string; crowded?: boolean; joining?: boolean;
   recall?: boolean; beforeCall?: boolean; greeting?: boolean;
 };
@@ -43,6 +46,7 @@ function pointsBack(prompt: string) {
   return /^(?:看一下|看看|看下|看到了?吗|怎么看|怎么想|觉得呢|回答一下|说说|评价一下|上面|上边|刚才|刚刚|前面|上一条|上条|之前说的|我刚|我上面|这[个条张事句是咋样]|这怎么|咋办|怎么办|怎么回事|什么情况|啥意思|什么意思|然后呢)/.test(request);
 }
 type Room = {
+  answers:RecentAnswers;
   games: {action:Action;time:number}[];
   playing:boolean;
   sources: Sources;
@@ -71,6 +75,7 @@ type Room = {
 };
 function room(): Room {
   return {
+    answers:new RecentAnswers(),
     games:[],playing:false,
     sources: new Map(),
     batch: [],
@@ -118,7 +123,7 @@ function withLeadIns(r: Room, now: number, ttl: number) {
   });
 }
 function text(value: string): Segment {
-  return { type: "text", data: { text: clean(value, 500) } };
+  return { type: "text", data: { text: clean(value, Infinity) } };
 }
 
 function quotedText(thread: Thread | undefined, id: string, now: number) {
@@ -199,6 +204,7 @@ export class Bot {
     }
   }
   private cancel(r: Room) {
+    r.answers.clear();
     r.games=[];
     r.sources.clear();
     r.revision++;
@@ -258,6 +264,7 @@ export class Bot {
     this.games.forget(scope,user,this.now());
     if (scope==="p:"+user) this.life.forgetPrivate(user);
     const r = this.getRoom(scope);
+    r.answers.forget(user);
     r.games=r.games.filter(g=>g.action.player.id!==user);
     if (r.participants.has(user) || r.discussion.has(user)) r.revision++;
     if (r.discussion.has(user)) r.discussion.clear();
@@ -288,6 +295,10 @@ export class Bot {
     if (this.inbox.manual(e.scope)) return;
     const r = this.getRoom(e.scope),
       group = e.scope.startsWith("g:");
+    r.answers.prune(now,c.ttl);
+    // 同一人发题后补的纯 @ 已经被正在生成的解答接住。别再回一句“在呢”冲掉原题。
+    if (group && e.at && !e.text && !e.image && !e.quote && !r.batch.some(x=>x.user===e.user) &&
+        (r.inFlight.some(x=>x.user===e.user && teaching.test(x.text)) || r.answers.justExplained(e.user,now))) return;
     r.received++;
     if (!group && e.text.startsWith("/")) {
       if (now - r.lastCommand < 1000) return;
@@ -301,22 +312,17 @@ export class Bot {
     if (group && !e.poke && !e.image && !e.quote && this.db.get("quiet") !== "1")
       r.style.observe(e.user, e.text, now);
     const thread = r.threads.get(e.user);
-    const reply = quotedText(thread, e.quote, now) !== undefined;
     const rule = this.rule(e.scope);
     const names = aliases(rule, c.aliases);
     const named = names.some((name) => e.text.toLowerCase().includes(name.toLowerCase()));
-    const called=!group || (e.at && rule?.at!==false) || (named && rule?.named!==false);
-    if (called || (!e.at && !named && (!e.quote || rule?.quote!==false))) {
-      const action=this.games.action(e,names,called,this.roleOf(e.user)!=="普通用户",r.playing || r.games.length>0);
-      if (action) {
-        r.awaiting.delete(e.user);
-        r.recent=r.recent.filter(x=>x.user!==e.user);
-        r.unanswered=r.unanswered.filter(x=>x.user!==e.user);
-        if (r.games.length<24) r.games.push({action,time:now});
-        this.schedule(e.scope,r);
-        return;
-      }
+    const reference=group && rule?.quote!==false && r.answers.find(e.user,stripName(e.text,names),e.quote);
+    if (!e.image && !e.poke && !e.text.includes("[提及他人]") && !reference &&
+        (!group || rule?.quote!==false || e.at || named) && boardTalk.test(e.text)) {
+      const chat=this.games.boardChat(e.scope,e.user,now);
+      if (chat && (!e.quote || e.quote===chat.replyId)) e.boardVersion=chat.version;
     }
+    const reply = quotedText(thread, e.quote, now) !== undefined || !!(e.quote && reference);
+    const watching = group && (rule?.watch ?? c.watch) && this.db.get("quiet") !== "1";
     // 只有本人能消耗自己的续聊机会。有人在模型生成期间补充，也先按本人排队。
     for (const [user, until] of r.awaiting) if (until <= now) r.awaiting.delete(user);
     const awaiting = r.awaiting.has(e.user);
@@ -332,13 +338,30 @@ export class Bot {
     const direct =
       !group ||
       !!e.followUp ||
+      (e.boardVersion!==undefined && !named && !e.at) ||
+      (watching && !!reference && reference.context.feedback && !named && !e.at && !elsewhere && !e.poke) ||
       (e.at && rule?.at !== false) ||
       (e.poke && rule?.poke !== false) ||
       (named && rule?.named !== false) ||
       (reply && rule?.quote !== false);
     if (!direct && (e.poke || e.at || named || reply)) return;
+    // 发过游戏单的同一人可以直接选游戏，不把另一个人的“抽卡”也当作给小酥的指令。
+    const picking=group && rule?.quote!==false && !elsewhere && !e.poke && !e.image &&
+      ((thread?.gameUntil??0)>now || (r.playing && r.participants.has(e.user)) ||
+        r.games.some(g=>g.action.player.id===e.user));
+    const called=!!(direct && (!e.followUp || asksForGames(stripName(e.text,names))));
+    if (!e.quote || rule?.quote!==false || called) {
+      const action=this.games.action(e,names,called,this.roleOf(e.user)!=="普通用户",r.playing || r.games.length>0,picking);
+      if (action) {
+        r.recent=r.recent.filter(x=>x.user!==e.user);
+        r.unanswered=r.unanswered.filter(x=>x.user!==e.user);
+        if (r.games.length<24) r.games.push({action,time:now});
+        this.schedule(e.scope,r);
+        return;
+      }
+    }
+    if (thread && (elsewhere || !direct)) delete thread.gameUntil;
     // 旁人接入公开话题时，先保留原话题。不因路人插话丢掉正在讨论的人。
-    const watching = group && (rule?.watch ?? c.watch) && this.db.get("quiet") !== "1";
     // 看群窗口由全群共用，会被别人的请求清空。未答前文单独保留，不能跨越转向他人的消息。
     if (watching) {
       this.relationships.observations.observe(e,names,r.sources,!!(e.at || named || reply));
@@ -349,7 +372,7 @@ export class Bot {
         if (r.unanswered.length > 128) r.unanswered.shift();
       }
     }
-    const open = watching && rule?.quote !== false && !elsewhere && publicLine(e, names);
+    const open = watching && rule?.quote !== false && !reference && e.boardVersion===undefined && !elsewhere && publicLine(e, names);
     if (open && !direct && !pending) {
       const previous = [...r.inFlight, ...r.batch].some(other => {
         const line = publicLine(other, names);
@@ -498,6 +521,10 @@ export class Bot {
   }
   private readTool(scope:string,user:string,line:string):ReadTool|undefined {
     if (/改成|设为|清空|加满|扣分|加分|重置|管理员|其他人|别人|\d{5}|提及他人/.test(line)) return;
+    if (/^(?:你|你们)?(?:现在|都)?(?:可以|能|会|有)?(?:调用|使用|用|调)?(?:一下|什么|哪些|啥|什么样的)?工具(?:吗|呢|呀)?$/.test(line))
+      return {name:"get_capabilities",description:"查看此会话目前支持的查询和游戏操作",
+        read:()=>({queries:["近况","你和我的关系","自己的共同回忆"],
+          games:this.games.catalog(scope,this.now()),playing:!!this.games.boardChat(scope,user,this.now())})};
     if (/^(?:你)?(?:现在|今天|最近)?(?:在干嘛|在做什么|在忙什么|饿不饿|饿了吗|想吃什么|状态如何)|今日目标|今天的?小?目标|你的状态|你今天想做什么/.test(line))
       return {name:"get_status",description:"查看小酥此刻的虚拟日常和今天的小目标",
         read:()=>this.life.describe(scope,this.now(),true)};
@@ -529,7 +556,20 @@ export class Bot {
       r.participants=new Set([action.player.id]);
       this.track(this.games.handle(scope,action,this.now(),
         async gameWorkshop=>(await this.model.run("direct",{gameWorkshop},undefined,valid))?.game,
-        line=>this.send(scope,[text(line)]),valid).finally(()=>{
+        line=>this.send(scope,[text(line)]),valid).then(result=>{
+          if (!result || !valid()) return;
+          const user=action.player.id,end=this.now(),old=r.threads.get(user);
+          const prior=old && old.until>end ? old : undefined;
+          const gameUntil=end+Math.min(180000,this.c.ttl);
+          const turn={question:action.raw,answer:result.text};
+          r.threads.set(user,{
+            until:end+this.c.ttl,gameUntil,displayName:prior?.displayName,
+            history:[...(prior?.history??[]),turn].slice(-this.c.history),
+            quotes:[...(prior?.quotes??[]),[result]].slice(-this.c.history),
+            summary:prior?.summary,covered:Math.max(0,(prior?.covered??0)-1),
+          });
+          if (scope.startsWith("g:") && this.rule(scope)?.quote!==false) r.awaiting.set(user,gameUntil);
+        }).finally(()=>{
           r.busy=r.playing=false;
           r.participants.clear();
           this.schedule(scope,r);
@@ -551,7 +591,8 @@ export class Bot {
         const together = people.size > 1 && people.size <= 6 && batch.every(e =>
           !e.poke && !e.quote && !e.image && !e.followUp &&
           /^(?:在吗|早安?|晚安|嗨|你好|哈喽|我也来|我也是)?$/.test(stripName(e.text, names)));
-        const chosen = together ? people : discussionUsers(batch, names);
+        const chosen = batch.some(e=>e.boardVersion!==undefined || cutFeedback(e.text)) ? new Set([first.user]) :
+          together ? people : discussionUsers(batch, names);
         const events = batch.filter(e => chosen.has(e.user));
         r.batch = r.batch.filter(e => !chosen.has(e.user));
         // 本次点名已划定话题边界，不把因条数限制略过的旧句留给下次点名。
@@ -577,6 +618,7 @@ export class Bot {
     this.track(
       this.talk(scope, r, events, kind).finally(() => {
         r.busy = false;
+        r.playing = false;
         r.answering = false;
         r.inFlight = [];
         r.participants.clear();
@@ -643,7 +685,18 @@ export class Bot {
     const content = single && events.length > 1
       ? events.filter(e => e.poke || e.image || e.quote || stripName(e.text, names)) : events;
     const subject = content.length ? content : events;
-    const sharedLines = group && this.rule(scope)?.quote !== false
+    const query = single && events.length > 1
+      ? subject.map(e => e.text).join(" ") : messages.slice(-4).map(m => m.text).join(" ");
+    const line = stripName(subject.at(-1)?.text ?? "", names);
+    r.answers.prune(now,this.c.ttl);
+    const reference=single && (!group || this.rule(scope)?.quote!==false)
+      ? r.answers.find(single,line,events.find(e=>e.quote)?.quote??"") : undefined;
+    const lesson=direct && (teaching.test(query) || !!reference?.entry.lesson);
+    const explaining=lesson || !!reference || cutFeedback(query);
+    const boardVersion=subject.at(-1)?.boardVersion;
+    const board=single && !explaining && boardVersion!==undefined ? this.games.boardChat(scope,single,now) : undefined;
+    if (boardVersion!==undefined && !explaining && board?.version!==boardVersion) return;
+    const sharedLines = group && !board && !explaining && this.rule(scope)?.quote !== false
       ? r.discussion.context(events, names, now) : [];
     const together = group && (sharedLines.length > 0 ||
       (users.length > 1 && (direct || discussionUsers(events, names).size > 1)));
@@ -659,7 +712,10 @@ export class Bot {
     const fixed = passive && joke?.scene === "password" ? "宝塔镇河妖" : undefined;
     if (passive && !fixed && (!joke || Math.random() >= 0.75)) return;
     const performance = joke && !fixed ? r.jokes.prepare(joke) : undefined;
-    const image = url ? await thumbnail(url) : undefined;
+    const currentImage = url ? await thumbnail(url,lesson?1280:640) : undefined;
+    const originalImage=(this.rule(scope)?.vision ?? this.c.vision) ? reference?.image : undefined;
+    const image=originalImage || currentImage;
+    if (originalImage) imageFor=1;
     if (!valid()) return;
     const art = this.art;
     const available = art
@@ -671,11 +727,10 @@ export class Bot {
           (!last || now - last.time >= (s.label === last.label ? 600000 : 90000))
         );
       });
-    const reaction = direct ? r.reactions.prepare(events, names) : undefined;
-    const query = single && events.length > 1
-      ? subject.map(e => e.text).join(" ") : messages.slice(-4).map(m => m.text).join(" ");
-    const line = stripName(subject.at(-1)?.text ?? "", names);
-    const casual = kind !== "owner" && !nameChanges.size && (joke || !serious.test(query));
+    const reaction = direct && !explaining && !board ? r.reactions.prepare(events, names) : undefined;
+    const gameChat=direct && !passive && !joke &&
+      (gameTopic.test(query) || (thread?.gameUntil??0)>now);
+    const casual = kind !== "owner" && !explaining && !nameChanges.size && (joke || !serious.test(query));
     const focused = events.some(e => e.quote) ? undefined : lastTurn;
     const scene = !casual || joke ? undefined
       : together && messages.some(m => sceneOf(m.text) === "共情") ? "共情"
@@ -687,11 +742,11 @@ export class Bot {
     const style = casual ? r.style.prepare(scene, now, together ? undefined : focused,
       together || scene==="和好" ? undefined : thread?.feeling) : undefined;
     const crowded = together || events.some(e => e.crowded) || r.batch.length > 0;
-    const canSplit = !!single && !passive && !crowded && (r.lastDouble === undefined || now - r.lastDouble >= 45000);
+    const canSplit = !board && !explaining && !!single && !passive && !crowded && (r.lastDouble === undefined || now - r.lastDouble >= 45000);
     const local: Reply | undefined = fixed
       ? { reply: fixed, sticker: 0, memory: "", slang: "", mood: 0 }
       : undefined;
-    const knowledge = joke || reaction || !query || (scene === "应声" && focused)
+    const knowledge = board || explaining || joke || reaction || !query || (scene === "应声" && focused)
       ? [] : await this.knowledge.lookup(scope, query, now);
     if (!valid()) return;
     const suggestSlang = group && !joke && !nameChanges.size && this.db.get("quiet") !== "1";
@@ -703,12 +758,19 @@ export class Bot {
       ? this.relationships.groupContext(scope,participants,now,
         (this.rule(scope)?.watch ?? this.c.watch) && this.db.get("quiet")!=="1",!!single && !together)
       : undefined;
-    const tool = social && single && !together && !passive && !image && !events.some(e=>e.quote || e.poke)
+    const canResign=!!board && !image && !joke && !passive && !together &&
+      !events.some(e=>e.quote || e.poke || e.beforeCall || e.mention) && allowResign(query);
+    const tool = canResign ? {name:"resign_game" as const,description:"当前发言者在本局主动认输。reply 写给这位棋手的一句短话，不含玩家编号或棋盘。"} :
+      !board && social && single && !together && !passive && !image && !events.some(e=>e.quote || e.poke)
       ? this.readTool(scope,single,line) : undefined;
     const generated = local ?? await this.model.run(
       passive ? "watch" : kind,
       {
         name: names[0],
+        lesson:lesson || undefined,
+        recentAnswer:reference?.context,
+        boardChat:board?.info,
+        originalProblem:originalImage ? true : undefined,
         canSplit,
         jokeHint: performance?.hint,
         followUp,
@@ -722,7 +784,8 @@ export class Bot {
         opening: events[0].greeting ? "熟面孔刚来打招呼，可以顺着这句欢迎一下，别催、别翻旧事，没必要接就沉默" :
           kind === "watch" ? opening(events, now, this.db.mood(scope, now)) : undefined,
         groupContext,
-        lastGame:single && social && !together ? this.games.recall(scope,single,now,query) : undefined,
+        gameCatalog:gameChat ? this.games.catalog(scope,now) : undefined,
+        lastGame:single && social && !board && !together ? this.games.recall(scope,single,now,query) : undefined,
         messages,
         discussion: encodeDiscussion(sharedLines, users),
         together: together || undefined,
@@ -746,43 +809,74 @@ export class Bot {
         knowledge: knowledge.length ? knowledge : undefined,
         suggestSlang: suggestSlang || undefined,
         imageFor: image ? imageFor : undefined,
-        stickers: performance ? [] : available.map((s) => [s.id, s.label]),
+        stickers: performance || explaining ? [] : available.map((s) => [s.id, s.label]),
         chatStyle: style?.hint,
         memeCue: cue,
       },
-      image,
+      originalImage && currentImage && originalImage!==currentImage ? [originalImage,currentImage] : image,
       valid,
       tool,
     );
     if (!valid() || (passive && !generated?.reply)) return;
     const decision = performance ? performance.choose(generated) : generated;
     if (!decision) return;
+    if (board && single && (r.games.length || r.batch.some(e=>e.user===single) ||
+        this.games.boardChat(scope,single,this.now())?.version!==board.version)) return;
+    const settlement=decision.resign && single && board && canResign
+      ? this.games.prepareResign(scope,single,this.now(),board.version) : undefined;
+    if (decision.resign && !settlement) return;
+    if (settlement) {
+      r.playing=true;
+      decision.reply+="\n"+settlement.text;
+    }
     if (group && !nameChanges.size && !reaction && !joke && !this.inbox.manual(scope) && this.db.get("quiet") !== "1")
       for (const msg of messages) this.learning.observe(scope,msg.text,!!knowledge.length);
     if (suggestSlang) this.learnSlang(scope, events, decision.slang, decision.slangMeaning);
-    const sticker = art === this.art ? available.find((s) => s.id === decision.sticker) : undefined;
+    const sticker = !explaining && art === this.art ? available.find((s) => s.id === decision.sticker) : undefined;
     if ((followUp || passive) && !decision.reply && !sticker) return;
     const original = decision.reply;
     if (reaction) decision.reply = reaction.choose(decision.reply, !!sticker);
-    const segments: Segment[] = [];
-    if (decision.reply) segments.push(text(decision.reply));
-    if (sticker) segments.push(sticker.seg);
-    if (!segments.length) {
+    if (!decision.reply && !sticker) {
       if (!direct || followUp) return;
       decision.reply = "嗯嗯？";
-      segments.push(text(decision.reply));
     }
+    if (decision.secondReply && Array.from(decision.secondReply).length>40) {
+      if (decision.reply && !decision.reply.includes(decision.secondReply)) decision.reply+="\n"+decision.secondReply;
+      decision.secondReply=undefined;
+    }
+    const parts=answerParts(clean(decision.reply,Infinity));
+    if (!parts.length && sticker) parts.push("");
+    let replyId:string|undefined;
     // 引用只能取自本群、本轮实际收到的消息段，模型看不到也不能指定消息号。
     if (group && single && !passive && !together && (crowded || r.batch.some(e => e.user !== single))) {
       const source = events.find(e => !e.poke && !e.beforeCall && (e.at || e.text)) ?? events.find(e => !e.poke);
-      if (source) segments.unshift({ type: "reply", data: { id: source.id.split(":").at(-1)! } });
+      if (source) replyId=source.id.split(":").at(-1)!;
     }
-    const sent = await this.send(scope, segments);
+    // 长解答的连续分段属于同一条回答，不受闲聊补话冷却影响。只记录已确认送达的部分。
+    const delivered:{id:string;text:string}[]=[];
+    for (const [index,part] of parts.entries()) {
+      if (this.stopped || revision!==r.revision || this.paused() || this.inbox.manual(scope)) return;
+      const segments:Segment[]=[];
+      if (replyId) segments.push({type:"reply",data:{id:replyId}});
+      if (part) segments.push({type:"text",data:{text:part}});
+      if (sticker && index===parts.length-1) segments.push(sticker.seg);
+      const id=await this.send(scope,segments);
+      if (!id) break;
+      delivered.push({id,text:part});
+    }
+    const sent=delivered.at(-1)?.id;
     if (!sent || this.stopped || revision !== r.revision) return;
+    settlement?.commit(sent);
+    decision.reply=delivered.map(item=>item.text).join("");
     performance?.sent(decision.reply);
     reaction?.sent(decision.reply);
     style?.sent(decision.reply);
     const end = this.now();
+    if (direct && !passive) r.answers.add({
+      users,ids:delivered.map(item=>item.id),text:decision.reply,at:end,lesson,
+      interrupted:delivered.length!==parts.length,
+      image:lesson && single && !together ? image : undefined,
+    });
     r.next = end + (this.rule(scope)?.cooldown ?? this.c.cooldown);
     if (sticker) r.lastSticker = { label: sticker.label, time: end };
     this.db.feel(scope, decision.mood, end);
@@ -843,10 +937,12 @@ export class Bot {
       };
       r.threads.set(user, {
         until: end + this.c.ttl,
+        gameUntil:gameChat && (gameTopic.test(turn.question) || gameTopic.test(turn.answer)) ?
+          end+Math.min(180000,this.c.ttl) : undefined,
         displayName: displays.get(user),
         keyStage: keyStage(joke, turn.answer),
         feeling: single && casual && !together ? nextFeeling(scene, thread?.feeling, end) : undefined,
-        quotes: [...(previous?.quotes ?? []), [{ id: sent, text: turn.answer }]].slice(-this.c.history),
+        quotes: [...(previous?.quotes ?? []), delivered.map(item=>({id:item.id,text:turn.answer}))].slice(-this.c.history),
         history: [...(previous?.history ?? []), turn].slice(-this.c.history),
         summary: digest?.summary,
         covered: Math.max(0, (digest?.covered ?? 0) - 1),
@@ -857,7 +953,7 @@ export class Bot {
       this.relationships.snapshot(scope, day(end), [...topics], this.db.mood(scope, end));
     // 先让第一条能被立即引用。等待期间的任何新消息都让补话失效。
     const second = decision.secondReply;
-    if (!canSplit || !single || !second || !original || sticker || original !== decision.reply ||
+    if (!canSplit || parts.length>1 || !single || !second || !original || sticker || original !== decision.reply ||
         original.includes(second) || received !== r.received) return;
     if (/保证|保密|不告诉别人|不外传/.test(original) && /[？?]$/.test(original)) return;
     await delay(650 + Math.min(850, Array.from(second).length * 45));
@@ -906,6 +1002,7 @@ export class Bot {
     this.inbox.prune();
     for (const [scope, r] of this.rooms) {
       // 续聊放宽到半小时，主动看群仍只看三分钟内的新消息。
+      r.answers.prune(now,this.c.ttl);
       r.recent = r.recent.filter((e) => e.time + Math.min(180000, this.c.ttl) > now);
       r.unanswered = r.unanswered.filter(e => e.time + Math.min(leadTime, this.c.ttl) > now);
       for (const [u, t] of r.threads) {

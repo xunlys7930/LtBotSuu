@@ -78,7 +78,7 @@ export function qqImage(raw: string) {
       return u.href;
   } catch {}
 }
-export async function thumbnail(raw: string) {
+export async function thumbnail(raw: string, maxSide=640) {
   const url = qqImage(raw);
   if (!url) return;
   try {
@@ -91,7 +91,7 @@ export async function thumbnail(raw: string) {
       if (size > 5 * 1024 * 1024) return;
       chunks.push(chunk);
     }
-    return await compress(Buffer.concat(chunks));
+    return await compress(Buffer.concat(chunks),maxSide);
   } catch {
     return;
   }
