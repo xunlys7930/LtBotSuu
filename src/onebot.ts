@@ -16,6 +16,8 @@ export type Event = {
   quote: string;
   mention?: string;
   image?: string;
+  pictures?: (string | undefined)[];
+  sequence?: number;
   time: number;
 };
 export type Send = (scope: string, segments: Segment[]) => Promise<string | undefined>;
@@ -62,6 +64,7 @@ export function decode(c: Config, raw: any, now: number): Event | undefined {
 
 // 历史记录只复用消息段解析，不进入实时事件或模型队列。
 export function parseContent(c: Config, scope: string, message: any[]) {
+  const pictures:(string | undefined)[]=[];
   let at = false,
     quote = "",
     text = "",
@@ -88,14 +91,17 @@ export function parseContent(c: Config, scope: string, message: any[]) {
         if (
           ((scope.startsWith("g:") ? c.rules.get(scope.slice(2))?.vision : undefined) ?? c.vision) &&
           typeof data.url === "string"
-        )
-          image ??= qqImage(data.url);
+        ) {
+          const url=qqImage(data.url);
+          image ??= url;
+          pictures.push(url);
+        } else pictures.push(undefined);
         text += "[图片或表情包]";
         break;
     }
   }
   text = text.trim().slice(0, 800);
-  return { text, at, quote, image };
+  return { text, at, quote, image, pictures:pictures.length ? pictures : undefined };
 }
 
 export function gateway(

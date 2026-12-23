@@ -7,6 +7,7 @@ import { stripName } from "./jokes.ts";
 
 type Player={id:string;name:string};
 type Match={
+  resigned?: number;
   game:Recipe; host:Player; opponent?:Player; board?:Board; waiting?:boolean;
   votes:Record<string,number>; attempts:number; time:number; result?:string;
 };
@@ -25,6 +26,7 @@ const riddles=[
 ];
 const chooseOne=<T>(items:T[])=>items[randomInt(items.length)];
 const resign=/^(?:好吧|算了|好啦|这一?[局把])?(?:我)?(?:投降|认输|弃权|认负)(?:了|啦|了啦|吧|咯|呀|啊)?$/;
+const proxyResign=/^(?:我|我来)?(?:替|帮|代)(?:他|她|对方|别人|队友|这位|他们|她们)(?:宣布|说)?(?:投降|认输|弃权)(?:了|啦|吧)?$/;
 // 只决定是否接入聊天和是否可提供工具，语义由模型判断。
 export const boardTalk=/棋|这[局盘步把]|落子|打不过|下不过|赢不了|玩不过|比不过|[打下]不赢|不是.{0,6}对手|认输|投降|放弃|我服了|我输了|算你赢|你赢了|甘拜下风|我认栽|不想玩|不想下|白旗|没戏了|没法赢|饶了我|让让我|太强了|怎么走|走哪|能下|必输|要输|要赢|耍赖|赖皮|放水|继续下|继续玩|再试试|翻盘/;
 export function allowResign(text:string) {
@@ -218,6 +220,7 @@ export class Games {
     if (s.version!==version || s.disabled || !m?.board || m.result || m.waiting || !m.opponent ||
         (m.host.id!==user && m.opponent.id!==user)) return;
     m.result=who(m,m.host.id===user?1:0)+" 获胜！";
+    m.resigned=m.host.id===user?0:1;
     m.time=now;
     return {text:draw(m),commit:(id:string)=>{
       if (this.read(scope,now).version!==version) return;
@@ -231,7 +234,13 @@ export class Games {
     const s=this.read(scope,now),m=s.match;
     if (s.disabled || !m?.board || now-m.time>1800000 || ![m.host.id,m.opponent?.id].includes(user)) return;
     const side=user===m.host.id?0:1;
+    const winner=m.resigned!==undefined ? 1-m.resigned : m.board.winner;
+    const other=m.opponent?.id==="bot" ? "机器人" : "另一位棋手";
+    const reason=m.resigned===undefined ? "" : (m.resigned===side ? "发言者认输，" : other+"认输，");
+    const outcomeForSpeaker=winner!==undefined ? reason+(winner===side ? "发言者" : other)+"获胜" :
+      m.board.draw ? "平局" : m.result ? "棋局结束，未判胜负" : "对局未结束";
     return {kind:m.game.rule+"井字棋",yourOpponent:m.opponent?.id==="bot"?"发言者和小酥下棋":"两位群友对弈，小酥裁判",
+      outcomeForSpeaker,
       speakerMark:marks[side],board:diagram(m.board),steps:m.board.moves.length,
       result:m.result?.replace(/^.*([ＸＯ]) /,"$1 ")??"对局还没结束"};
   }
@@ -274,7 +283,7 @@ export class Games {
     if (e.poke || e.image || e.mention || e.text.includes("[提及他人]") || e.text.length>140) return;
     const line=stripName(e.text,names), raw=e.text.normalize("NFKC").trim();
     const start=(called || picking) && (asksForGames(line)||design.test(line)||builtin(line)||/^(?:(?:发起|开个|开始)?投票|玩收藏|玩第\d|再玩上次的游戏)/.test(line));
-    const possible=stop.test(line)||resign.test(line)||view.test(line)||join.test(line)||vote.test(line)||closePoll.test(line)||
+    const possible=stop.test(line)||resign.test(line)||(called && proxyResign.test(line))||view.test(line)||join.test(line)||vote.test(line)||closePoll.test(line)||
       replay.test(line)||coordinate(line)!==undefined||/^(?:我猜|答案是|猜谜底)/.test(line);
     const byName=(called || picking) && line.startsWith("玩");
     if (!start && !possible && !byName) return;
@@ -329,10 +338,12 @@ export class Games {
     if (called && asksForGames(line)) return {text:gameMenu(s,group,line)};
     if (view.test(line)) return m && (active || called)?{text:draw(m)}:called?{text:"还没开局呢，来一局消失井字棋？"}:undefined;
     if (active) {
+      if (m.board && proxyResign.test(line)) return {text:"这局只能由棋手本人认输，棋局还在继续哦"};
       const surrender=resign.test(line) && !!m.board;
       if (surrender && !member) return called?{text:"这局只能棋手自己认输哦～"}:undefined;
       if (stop.test(line) || surrender || (m.game.kind==="投票" && closePoll.test(line))) {
         if (!member && !a.admin) return called?{text:"这局得由参与者或管理员结束哦"}:undefined;
+        if (surrender && !m.waiting) m.resigned=host?0:1;
         m.time=now;
         m.result=m.game.kind==="投票"?"已收票，共 "+Object.keys(m.votes).length+" 票":
           m.game.kind==="猜谜"?"谜底是「"+m.game.answer+"」":

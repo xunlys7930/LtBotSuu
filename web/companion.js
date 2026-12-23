@@ -140,6 +140,10 @@ export function mount(root,{api,html:h,icon,friendly,groups,fields,selected,dry}
     }
     const summary=[p.familiarity || (p.seen?"群里见过":""),p.count+" 次互动",p.days && "聊过 "+p.days+" 天",p.last && "最近 "+shortDate(p.last)].filter(Boolean);
     const a=p.scores;
+    const perks=p.perks;
+    const nameHint=perks?.preferred ? "沿用本人指定的称呼。" :
+      perks?.optedOut ? "本人已停用爱称。" :
+      perks?.nickname ? "闲聊时偶尔叫「"+h(perks.nickname)+"」。" : "平时按名片或昵称称呼。";
     const states=emotions.filter(k=>p.emotions?.[k]>0);
     const changes=(p.changes??[]).map(({at,reason,emotion,delta})=>{
       const cause={得意:"被夸奖",围观:"听到趣事",骚扰:"受到骚扰",辱骂:"受到辱骂",感谢:"收到感谢",不适:"感到不适"}[reason]??reason;
@@ -154,10 +158,10 @@ export function mount(root,{api,html:h,icon,friendly,groups,fields,selected,dry}
       <div class="cpBond">${p.stage?`<strong>${h(p.stage)}</strong>`:""}<small>${h(summary.join(" · "))}</small></div>
       <div class="cpScores">${metric("好感",a?.affection)+metric("信任",a?.trust,"mint")+metric("亲密",a?.closeness,"peach")+metric("默契",a?.rapport,"lilac")}</div>
       ${a?"":`<p class="cpHint">${p.count?"已保留过去的互动记录。":""}下次有效互动后开始记录关系数值。</p>`}
-      ${p.perks && a?`<p class="cpHint">${a.affection<p.perks.playAt?
-        `好感达到 ${p.perks.playAt} 后，聊游戏或抽卡时可能邀请你猜结果。`:
-        a.affection<p.perks.greetAt?`可以一起猜游戏结果。好感达到 ${p.perks.greetAt} 后，可能用专属称呼或主动迎接。`:
-        `可以一起猜游戏结果。${p.perks.nickname?"偶尔叫「"+h(p.perks.nickname)+"」。":"沿用本人指定的称呼。"}${observing?"在群里打招呼时，小酥每天最多主动迎接一次。":"主动迎接已暂停。"}`}</p>`:""}
+      ${perks && a?`<p class="cpHint">${nameHint}${a.affection<perks.playAt?
+        `好感达到 ${perks.playAt} 后，聊游戏或抽卡时可能邀请你猜结果。`:
+        a.affection<perks.greetAt?`可以一起猜游戏结果。好感达到 ${perks.greetAt} 后，小酥也可能主动迎接你。`:
+        `可以一起猜游戏结果。${observing?"在群里打招呼时，小酥每天最多主动迎接一次。":"主动迎接已暂停。"}`}</p>`:""}
       ${p.seen?`<div class="cpBlock"><h4>群聊印象</h4>
         <p>${h(p.traits.join(" · ") || "还在慢慢了解")}　<small>最近发言 ${shortDate(p.seen)}</small></p>
         ${p.peers.map(peer=>{

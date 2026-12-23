@@ -4,6 +4,8 @@ import { parseContent } from "./onebot.ts";
 import { compress, thumbnail, type Segment } from "./media.ts";
 import { clean } from "./model.ts";
 import { day } from "./store.ts";
+import { recallKey } from "./recall.ts";
+import { asksForSilence, correctsTurn, noMemory } from "./intent.ts";
 
 type HistoryFilter = { term?: string; start?: string; end?: string; snapshot?: number };
 
@@ -90,21 +92,34 @@ export class Inbox {
     remote: string | null,
     time: number,
     preview = false,
+    author?: string,
+    excluded = false,
   ) {
     if (this.bot.stopped || !this.allowed(scope)) return false;
+    if (author && time<=Number(this.bot.db.get(recallKey(this.account,scope,author)))) excluded=true;
     const body = image && from !== "member" ? (text ? text + " " : "") + "[图片]" : text;
+    const line=body.replace(/^@\S+\s+/,"");
+    const withdrawn=author && !excluded && !line.includes("[提及他人]") &&
+      (noMemory.test(line) || asksForSilence(line,this.bot.c.aliases) || correctsTurn(line));
+    const recall=withdrawn ? -2 : excluded ? -1 : 0;
     const row = this.db
       .prepare(
-        `INSERT INTO chat_history(bot,scope,remote,time,origin,name,body,preview)
-      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(bot,scope,remote) DO NOTHING`,
+        `INSERT INTO chat_history(bot,scope,remote,time,origin,name,body,preview,author,recall)
+      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(bot,scope,remote) DO NOTHING`,
       )
-      .run(this.account, scope, remote, time, from, name, body, Number(preview));
-    if (!row.changes) return false;
+      .run(this.account, scope, remote, time, from, name, body, Number(preview),author??null,recall);
+    if (!row.changes) {
+      // 给补取时能核对原消息号、原文和时间的旧行补全作者，不覆盖已有归属或撤回标记。
+      if (author && remote) this.db.prepare(`UPDATE chat_history SET author=?,recall=min(recall,?)
+        WHERE bot=? AND scope=? AND remote=? AND origin='member' AND author IS NULL AND body=? AND abs(time-?)<=120000`)
+        .run(author,recall,this.account,scope,remote,body,time);
+      return false;
+    }
     if (image) {
       this.media.set(Number(row.lastInsertRowid), { scope, ref: image, at: this.bot.now() });
       if (this.media.size > 48) this.media.delete(this.media.keys().next().value!);
     }
-    return true;
+    return Number(row.lastInsertRowid);
   }
   private content(event: Pick<Event, "text" | "at" | "quote">) {
     return (
@@ -115,7 +130,7 @@ export class Inbox {
   receive(e: Event, raw: unknown) {
     const sender = (raw as { sender?: { card?: unknown; nickname?: unknown } }).sender;
     const name = clean(sender?.card, 32) || clean(sender?.nickname, 32) || e.user;
-    this.append(
+    return this.append(
       e.scope,
       "member",
       name,
@@ -123,10 +138,24 @@ export class Inbox {
       e.image,
       e.poke ? null : e.id.split(":").at(-1)!,
       e.time,
+      false,
+      e.user,
+      !!(e.poke || e.quote || e.mention || this.bot.paused() || this.manual(e.scope)),
     );
   }
   private cursorKey(scope: string) {
     return "historyCursor:" + this.account + ":" + scope;
+  }
+  markRecall(ids:(number|undefined)[],accepted:boolean) {
+    const valid=ids.filter((n):n is number=>!!n);
+    if (!valid.length) return;
+    this.db.prepare("UPDATE chat_history SET recall=? WHERE bot=? AND origin='member' AND recall>=0 AND id IN ("+
+      valid.map(()=>"?").join(",")+")").run(accepted?1:-1,this.account,...valid);
+  }
+  forget(scope:string,user:string) {
+    this.bot.db.set(recallKey(this.account,scope,user),this.bot.now());
+    this.db.prepare("UPDATE chat_history SET recall=-1 WHERE bot=? AND scope=? AND author=?")
+      .run(this.account,scope,user);
   }
   // QQ 翻页只能从上次返回的那批消息继续。本地可能有更早的孤立记录。
   syncCursor(scope: string) {
@@ -192,6 +221,9 @@ export class Inbox {
             undefined,
             String(row.message_id),
             time,
+            false,
+            own ? undefined : sender,
+            !!event.quote,
           )
         )
           added++;

@@ -177,6 +177,10 @@ test("消失棋局，5 号尚未消失时提示空位；本人可以说我投降
   f.push(message("我投降"));await f.idle();
   assert.match(last(f),/Ｏ 获胜/);
   assert.ok(game().result);
+  const recall=(id:string)=>f.bot.games.recall("g:10",id,f.bot.now(),"这盘谁赢了")?.outcomeForSpeaker;
+  assert.equal(recall("1111"),"发言者认输，另一位棋手获胜");
+  assert.equal(recall("2222"),"另一位棋手认输，发言者获胜");
+  assert.equal(recall("7777"),undefined);
   f.push(message("再来一局"));await f.idle();
   assert.equal(game().board?.moves.length,0);
   f.push(message("加入棋局",2222));await f.idle();
@@ -225,9 +229,22 @@ test("对局中不必点名，模型识别我打不过你并调用认输，普�
   assert.equal(q.context.history.at(-1).question,"打不过也要继续");
   assert.match(last(f),/白旗.*\n消失井字棋/);
   assert.match(match().result!,/小酥Ｏ 获胜/);
+  assert.equal(f.bot.games.recall("g:10","1111",f.bot.now(),"刚才谁赢了")?.outcomeForSpeaker,"发言者认输，机器人获胜");
   assert.equal(match().board?.moves.length,2);
   assert.equal(f.bot.games.panel("g:20",f.bot.now()).match,null);
 });
+test("旁观者不能代替棋手认输，结束后的追问给出发言者视角的结算",async t=>{
+  const f=await fake(t);
+  f.push(message("来局经典井字棋",1111,true));await f.idle();
+  f.push(message("我替他投降",2222,true));await f.idle();
+  assert.match(last(f),/棋手本人/);
+  assert.equal(f.bot.games.panel("g:10",f.bot.now()).match?.result,undefined);
+  assert.equal(f.requests.length,0);
+  f.push(message("我投降"));await f.idle();
+  f.push(message("刚才谁赢了",1111,true));await f.idle();
+  assert.equal(f.requests.at(-1).context.lastGame.outcomeForSpeaker,"发言者认输，机器人获胜");
+});
+
 test("认输工具拒绝指定玩家、未确认发送和生成途中已走下一步的旧请求",async t=>{
   const f=await fake(t);
   f.push(message("小酥来局井字棋"));await f.idle();

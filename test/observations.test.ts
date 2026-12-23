@@ -76,7 +76,7 @@ test("熟人互动尊重自选称呼，只有独自打招呼才尝试迎接，�
   const r=f.bot.relationships;
   for(let i=25;i>0;i--) r.remember("g:10","1111","吃蛋糕",[],f.bot.now()-i*86400000);
   const context=()=>r.groupContext("g:10",["1111"],f.bot.now(),true,true)?.speakers[0];
-  assert.equal(context()?.nickname,"老搭档");
+  assert.equal(context()?.nickname,"小团子");
   assert.ok(context()?.play);
   f.bot.db.setPreferredName("g:10","1111","阿茶");
   assert.equal(context()?.nickname,undefined);

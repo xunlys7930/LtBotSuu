@@ -106,3 +106,26 @@ export async function compress(input: Buffer, size = 640) {
     .toBuffer();
   return "data:image/jpeg;base64," + bytes.toString("base64");
 }
+
+// 标号按原消息的图片顺序计算，下载失败不把第二张冒充第一张。追问时给原题保留一个位置。
+export async function conversationImages(pictures:(string|undefined)[],query:string,lesson:boolean,original?:string) {
+  const replace=/忽略(?:第?一张|上张|前一张|之前的)|(?:第?一张|上张|前一张).{0,5}(?:错了|发错|不要)|只(?:看|用|解)最后一?张|(?:图|我)?发错了.{0,12}(?:这张|第二张|新的)/.test(query);
+  const first=/忽略第二张|第二张.{0,5}(?:错了|发错|不要)/.test(query);
+  const index=/只(?:看|用|解)(?:一下)?第([一二三四五六七八九]|\d{1,2})张/.exec(query)?.[1];
+  const requested=index ? Number(index)||"一二三四五六七八九".indexOf(index)+1 : first ? 1 : undefined;
+  if (replace || requested) original=undefined;
+  const numbered=pictures.map((url,i)=>({url,index:i+1}));
+  const chosen=requested && pictures.length>1 ? numbered.filter(x=>x.index===requested) :
+    numbered.slice(original || replace ? -1 : -2);
+  const images:string[]=original ? [original] : [];
+  const order:(number|string)[]=original ? ["原题"] : [];
+  const loaded=await Promise.all(chosen.map(x=>x.url ? thumbnail(x.url,lesson ? 1280 : 640) : undefined));
+  loaded.forEach((img,i)=>{
+    if (img && img!==original) {
+      images.push(img);
+      order.push(chosen[i].index);
+    }
+  });
+  return {images,original,order:pictures.length>1 || order.length<pictures.length+Number(!!original) ?
+    {total:pictures.length,attached:order} : undefined};
+}

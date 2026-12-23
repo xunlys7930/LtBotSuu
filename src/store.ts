@@ -54,6 +54,12 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS chat_page ON chat_history(bot,scope,time DESC,id DESC);
     `);
+    // 旧版只记录群名片，不能用同名推断账号。新消息和 QQ 补取可以绑定真实发言者。
+    const columns=this.db.prepare("PRAGMA table_info(chat_history)").all().map(x=>x.name);
+    if (!columns.includes("author")) this.db.exec("ALTER TABLE chat_history ADD COLUMN author TEXT");
+    // 0 普通发言，1 已回应，-1 不回忆，-2 本人紧接着撤销或改口。
+    if (!columns.includes("recall")) this.db.exec("ALTER TABLE chat_history ADD COLUMN recall INTEGER NOT NULL DEFAULT 0");
+    this.db.exec("CREATE INDEX IF NOT EXISTS chat_author ON chat_history(bot,scope,author,time DESC,id DESC)");
   }
   // 单条条件写入在多个 SQLite 连接之间也保持原子性。失败请求不退款。
   reserve(c: Config, now: number, kind: string) {

@@ -3,11 +3,13 @@ import { sceneOf, serious } from "./chat-style.ts";
 import { stripName } from "./jokes.ts";
 import { fade, impression, interact, type Social } from "./companion.ts";
 import { Observations } from "./observations.ts";
+import { petName } from "./names.ts";
 import { attitudeOf, hostile, type Attitude } from "./attitude.ts";
 
 // 旧版没有 social，首次有效互动再建立，不从旧记录推断亲密度。
 type Moment = { date: string; topic: string; detail: string };
 type Bond = {
+  noNickname?: boolean;
   contactAt?:number;
   greeted?:string;
   display?:string;
@@ -38,9 +40,6 @@ const tones:Partial<Record<Attitude,string>>={
 };
 const keep = new Set(["追番","抽卡","游戏","斗嘴","美食","接梗","反转","围观","戳戳","日常","喜讯","摸鱼"]);
 const playAt=40, greetAt=60;
-function nickname(traits?:string[]) {
-  return traits?.includes("常聊美食") ? "饭搭子" : traits?.includes("常聊番剧") ? "追番搭子" : "老搭档";
-}
 
 export function preference(line: string) {
   if (unsafe.test(line)) return;
@@ -86,7 +85,17 @@ export class Relationships {
     this.db.set(this.prefix+scope+":"+user,JSON.stringify(b));
     return true;
   }
-  groupContext(scope:string,users:string[],now:number,watch:boolean,solo:boolean) {
+  setNicknames(scope:string,user:string,allow:boolean) {
+    const b=this.read(scope,user);
+    if (allow) delete b.noNickname;
+    else b.noNickname=true;
+    this.db.set(this.prefix+scope+":"+user,JSON.stringify(b));
+  }
+  nickname(scope:string,user:string,now:number,display?:string,b=this.read(scope,user)) {
+    if (!b.social || b.noNickname || this.db.preferredName(scope,user) || impression(b.social,now)?.guarded) return;
+    return petName(b.social.affection,b.social.closeness,display??b.display);
+  }
+  groupContext(scope:string,users:string[],now:number,watch:boolean,solo:boolean,display?:string) {
     const observed=watch ? this.observations.summary(scope,now,users) : undefined;
     const speakers=[];
     const pairs=[];
@@ -97,8 +106,8 @@ export class Relationships {
       const affection=b.social?.affection??0;
       const relaxed=solo && !impression(b.social,now)?.guarded;
       const play=relaxed && affection>=playAt ? "聊游戏或抽卡时，偶尔邀请一起猜结果，比如猜错的人学猫叫" : undefined;
-      const alias=relaxed && affection>=greetAt && !this.db.preferredName(scope,user) ? nickname(o?.traits) : undefined;
-      if (familiar || play) speakers.push({speaker:i+1,familiar,traits:o?.traits,play,nickname:alias});
+      const alias=relaxed ? this.nickname(scope,user,now,display,b) : undefined;
+      if (familiar || play || alias) speakers.push({speaker:i+1,familiar,traits:o?.traits,play,nickname:alias});
       for (const peer of o?.peers??[]) {
         const j=users.indexOf(peer.id);
         if (j>i) pairs.push({speakers:[i+1,j+1],kind:peer.kind});
@@ -150,9 +159,10 @@ export class Relationships {
     const line = stripName(text, names);
     const safe = !unsafe.test(line) && !/开玩笑|骗你的|别当真|如果|假如|[?？]|是不是/.test(text);
     const event = !playful && safe && activities.find(([test]) => test.test(line));
-    if (record.plan && (record.plan.date!==date || (event && record.plan.topic===event[1]) ||
-        /不抽了|改天再抽|取消了|不打了|先不玩了/.test(line))) delete record.plan;
-    if (safe && personal && !playful && /^我(?:今天|等会儿?|待会儿?|下午|一会儿?)(?:准备|打算|想|要|去)?(?:抽卡|来个十连|打音游)/.test(line)) {
+    const cancelled=/不抽了|改天再抽|取消了|不打了|先不玩了|改天再玩|计划取消|不去了/.test(line);
+    if (record.plan && (record.plan.date!==date || (event && record.plan.topic===event[1]) || cancelled))
+      delete record.plan;
+    if (!cancelled && safe && personal && !playful && /^我(?:今天|等会儿?|待会儿?|下午|一会儿?)(?:准备|打算|想|要|去)?(?:抽卡|来个十连|打音游)/.test(line)) {
       record.plan={date,topic:line.includes("打音游") ? "游戏":"抽卡",
         detail:line.includes("打音游") ? "打算玩音游":"打算抽卡"};
     }
@@ -261,8 +271,9 @@ export class Relationships {
       peers:observed.get(id)?.peers??[],
       perks:scope.startsWith("g:") ? {
         playAt,greetAt,
-        nickname:(social?.affection??0)>=greetAt && !this.db.preferredName(scope,id)
-          ? nickname(observing ? member.traits : undefined) : undefined,
+        nickname:this.nickname(scope,id,now,b.display,b),
+        optedOut:!!b.noNickname,
+        preferred:!!this.db.preferredName(scope,id),
       } : undefined,
       often:about?.often,plan:about?.plan,feeling:about?.feeling,moments:b.moments,notes,
       scores:social ? {affection:social.affection,trust:social.trust,closeness:social.closeness,rapport:social.rapport} : null,
