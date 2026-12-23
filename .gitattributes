@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+scripts/Start-NapCat.cmd -text whitespace=cr-at-eol
+*.onnx binary

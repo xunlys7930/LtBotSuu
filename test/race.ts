@@ -1,0 +1,11 @@
+import { parentPort, workerData } from "node:worker_threads";
+import { Store } from "../src/store.ts";
+import type { Config } from "../src/config.ts";
+const { dir, c, now, signal } = workerData as { dir: string; c: Config; now: number; signal: Int32Array };
+const db = new Store(dir, c.dry);
+parentPort!.postMessage("ready");
+Atomics.wait(signal, 0, 0, 10000);
+let accepted = 0;
+for (let i = 0; i < 50; i++) accepted += Number(db.reserve(c, now, "direct"));
+db.close();
+parentPort!.postMessage(accepted);

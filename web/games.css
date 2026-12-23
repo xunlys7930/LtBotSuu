@@ -1,0 +1,80 @@
+@media(min-width:841px) and (max-width:1210px) {
+  .bar {gap:10px}
+  .bar nav button {padding:0 5px}
+  .bar nav .icon {display:none}
+}
+@media(min-width:841px) and (max-width:955px) {
+  .bar nav button {font-size:13px;padding:0 4px}
+}
+@media(max-width:620px){
+  .bar nav {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));height:auto;gap:0}
+  .bar nav button {height:38px;font-size:12px;padding:0;white-space:nowrap}
+}
+@media(max-width:370px){
+  .bar nav {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .bar nav button {height:33px}
+}
+.gameRoom {--cross:#df526e;--ring:#208575;--paper:#fff8ef}
+#gmSync {margin-left:auto}
+#gmScope {width:260px}
+#gmError:not(:empty) {color:#b43751;padding:10px}
+.gameRoom .gmStage {display:grid;padding:0;grid-template-columns:1fr 1.07fr;overflow:hidden}
+#gmPlay {background-color:var(--paper);background-image:radial-gradient(#e9dccc 1px,transparent 1.2px);
+  background-size:17px 17px;display:flex;align-items:center;justify-content:center;flex-direction:column;
+  min-width:0;padding:30px 18px 22px;gap:23px;text-align:center}
+.gmPlayers {display:flex;justify-content:space-between;width:min(325px,100%);gap:18px}
+.gmPlayer {font-weight:600;display:flex;align-items:center;gap:7px;text-align:left}
+.gmPlayer b {font-size:18px}
+.gameRoom .rose {color:#c53b5b}
+.gameRoom .teal {color:#137769}
+.gmBoard {display:grid;grid-template-columns:repeat(3,1fr);gap:3px;width:min(312px,100%);aspect-ratio:1;
+  background:#9e8981;border-radius:18px;overflow:hidden;box-shadow:0 4px 0 #e7d7c8,0 7px 18px #6c44300d}
+.gmBoard button {position:relative;background:#fffdf9;border:0;border-radius:0;padding:0;width:100%;height:100%;
+  font-size:20px;color:#897568;font-weight:500;opacity:1;box-shadow:none;transform:none;min-height:0}
+.gmBoard button:disabled {cursor:default;opacity:1}
+.gmBoard button:enabled:hover,.gmBoard button:focus-visible {background:#ffebed;color:#bd4055;outline-offset:-4px}
+.gmBoard button.gmWin {background:#fff0bc}
+.gmBoard .gx:before,.gmBoard .gx:after,.gmBoard .go:before {content:"";position:absolute;box-sizing:border-box;
+  width:69%;top:50%;left:50%;border-top:7px solid var(--cross);border-radius:10px;transform:translate(-50%,-50%) rotate(45deg)}
+.gmBoard .gx:after {transform:translate(-50%,-50%) rotate(-45deg)}
+.gmBoard .go:before {width:56%;aspect-ratio:1;border:7px solid var(--ring);border-radius:50%}
+.gmBoard .gmOld:before,.gmBoard .gmOld:after {border-style:dashed;border-width:6px 0 0;opacity:.68}
+.gmBoard .gmOld.go:before {border-width:6px}
+.gmInfo {padding:26px 36px 22px;min-width:0}
+.gmTabs {display:flex;gap:4px;background:#f5f3f7;border-radius:12px;padding:4px;width:fit-content;margin-bottom:18px}
+.gmTabs button {padding:7px 16px;background:none;border:none;font-size:13px}
+.gmTabs [aria-pressed=true] {background:white;color:#bd4055;box-shadow:0 1px 4px #412a4a12}
+.gameRoom h2 {font-size:23px}
+.gameRoom h4 {margin:19px 0 8px;font-size:14px}
+.gameRoom h4 small,.gmSaved strong+small {display:inline;margin-left:8px}
+.gameRoom p {color:var(--text);margin:6px 0;font-size:14px;line-height:1.8;white-space:pre-wrap}
+#gmTurn {font-size:15px;font-weight:600;color:#b03250;margin:13px 0 5px}
+.gmMoves {font-size:13px;min-height:66px}
+.gmMoves div,.gmSetting,.gmActions {display:flex;align-items:center;gap:10px}
+.gmMoves div {padding:3px 0;border-bottom:1px solid var(--line)}
+.gmMoves small:first-child {width:18px}
+.gmMoves small:last-child {margin-left:auto}
+.gmActions {margin-top:15px;flex-wrap:wrap}
+.gmActions button,.gmSetting button {font-size:13px;padding:7px 14px}
+.gmQuestion .icon {width:40px;height:40px;color:#ba455f;margin-bottom:14px}
+.gmQuestion h3 {justify-content:center;white-space:normal}
+.gmQuestion p {text-align:left;background:white;border-radius:12px;padding:15px 22px}
+.gmColumns {display:grid;grid-template-columns:1.35fr 1fr;align-items:start;gap:18px;margin:18px 0}
+.gmSetting,.gmSaved,.gmExamples div {padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}
+.gmExamples div:last-child {border-bottom:0}
+.gmSetting small,.gmExamples small {display:block;margin-top:3px}
+.gmSetting {justify-content:space-between}
+.gmSetting button {white-space:nowrap}
+.gmSetting [aria-checked=true] {background:#e7f7ef;border-color:#d3efe0;color:#16765a}
+.gmSaved .gmActions small {margin-right:auto}
+@media(max-width:760px) {
+  .gameRoom .gmStage,.gmColumns {grid-template-columns:1fr}
+  .gmInfo {padding:18px}
+  #gmPlay {gap:14px;padding:18px 16px}
+  .gmBoard {max-width:268px}
+  #gmSync {display:none}
+  #gmScope {min-width:0;flex:1;max-width:100%}
+}
+@media(max-width:540px) {
+  #gmScope {flex-basis:100%;order:2}
+}

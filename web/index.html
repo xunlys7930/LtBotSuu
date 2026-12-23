@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>喵聊 · QQ 群友管理</title>
+    <link rel="icon" href="/cat.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/companion.css" />
+    <link rel="stylesheet" href="/games.css" />
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <div class="brand">
+          <svg viewBox="0 0 44 44" fill="none" aria-hidden="true">
+            <path
+              d="M5 22 6 9Q6 5 10 7l8 4q4-1 8 0l8-4q4-2 4 3l1 13q0 14-16 14h-6l-7 4v-7Q5 31 5 22Z"
+              fill="#f46d85"
+            />
+            <path
+              d="M15 21v2m14-2v2m-10 4q3 3 6 0"
+              stroke="white"
+              stroke-width="3.2"
+              stroke-linecap="round"
+            /></svg
+          >喵聊
+        </div>
+        <nav id="nav"></nav>
+        <a
+          id="link"
+          href="http://127.0.0.1:6099/webui/"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="打开 NapCat 管理页"
+        ></a>
+      </div>
+    </header>
+    <main class="shell">
+      <section class="banner">
+        <div class="intro">
+          <div class="title">
+            <h1 id="botName">群友管理</h1>
+            <button id="mode"></button>
+          </div>
+          <div class="metrics">
+            <span id="model"></span><span id="usage"></span><span id="active"></span>
+          </div>
+          <div class="actions"><button id="pause"></button><button id="quiet"></button></div>
+        </div>
+        <img src="/cat.svg" alt="" width="360" height="172" />
+      </section>
+      <div id="warning" role="alert"></div>
+      <div id="preview" role="status"></div>
+      <section id="content"></section>
+    </main>
+    <footer>
+      <div class="shell">
+        <span id="feedback" role="status">正在连接管理服务…</span><button id="undo">放弃更改</button
+        ><button id="save" class="primary" disabled>保存并应用</button>
+      </div>
+    </footer>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status"></div>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

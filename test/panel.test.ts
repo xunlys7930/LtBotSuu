@@ -1,0 +1,524 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { WebSocket } from "ws";
+import sharp from "sharp";
+import { panel } from "../src/panel.ts";
+import { groupRule } from "../src/groups.ts";
+import { fake, group, at, say, until } from "./fake.ts";
+import { Store } from "../src/store.ts";
+import { Relationships } from "../src/relationships.ts";
+import { Life } from "../src/companion.ts";
+
+async function fixture(
+  t: TestContext,
+  empty = false,
+  standby = false,
+  launchNapCatWeb?: () => Promise<void>,
+) {
+  const root = mkdtempSync(join(tmpdir(), "chat-panel-"));
+  const env = join(root, ".env");
+  const testPort = createServer();
+  testPort.listen(0, "127.0.0.1");
+  await once(testPort, "listening");
+  const port = (testPort.address() as { port: number }).port;
+  testPort.close();
+  const token = "fake-connection-xxxxxxxxxxxxxx";
+  writeFileSync(join(root, "persona.md"), "群友测试");
+  if (!empty)
+    writeFileSync(
+      env,
+      [
+        "# keep",
+        "OPENAI_API_KEY=fake-private-secret",
+        "ONEBOT_TOKEN=" + token,
+        "PORT=" + port,
+        "BOT_QQ=123",
+        "GROUP_IDS=10",
+        "DRY_RUN=true",
+        "OPENAI_MODEL=fake",
+        "DIARY=false",
+        "WATCH_GROUP=false",
+        "MERGE_MS=100",
+      ].join("\r\n"),
+    );
+  const opts = {
+    root,
+    env: {},
+    port: 0,
+    endpoint: "http://127.0.0.1:1/fake",
+    standby,
+    launchNapCatWeb,
+  };
+  let app = await panel(opts);
+  const url = () => "http://127.0.0.1:" + (app.server.address() as { port: number }).port;
+  const get = async () =>
+    (await fetch(url() + "/api/settings", { headers: { "X-Panel": "local" } })).json() as Promise<any>;
+  const post = (action: string, data: any, origin = url()) =>
+    fetch(url() + "/api/" + action, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Panel": "local",
+        "X-Session": data.nonce,
+        Origin: origin,
+      },
+      body: JSON.stringify({ ...data, version: data.version ?? data.status.version }),
+    });
+  t.after(async () => {
+    await app.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  });
+  return {
+    root,
+    get,
+    post,
+    env,
+    token,
+    url,
+    port,
+    restart: async () => {
+      await app.close();
+      app = await panel(opts);
+    },
+  };
+}
+
+test("互动页隔离会话与预览模式，拒绝过期操作，试下不改存档",async t=>{
+  const f=await fixture(t),s=await f.get();
+  const input={nonce:s.nonce,version:s.status.version,scope:"g:10",revision:0,dry:true};
+  const api=(data:object)=>f.post("games",{...input,...data});
+  assert.equal((await api({scope:"g:20"})).status,403);
+  assert.equal((await api({action:"enabled",dry:false})).status,409);
+  assert.equal((await api({action:"trial",moves:[1,1],at:5})).status,400);
+  const trial=await (await api({action:"trial",moves:[],at:5})).json() as any;
+  assert.equal(trial.match.board.moves.length,2);
+  assert.equal((await api({action:"design"})).status,200);
+  assert.equal((await api({action:"design"})).status,409);
+  const state=await (await api({})).json() as any;
+  assert.equal(state.match,null);
+  assert.equal(state.design,false);
+  assert.equal((await f.get()).status.used,s.status.used);
+});
+
+test("动态仅限本机面板，按群与成员读取衰减情绪、日记和当天用量，不消耗请求",async t=>{
+  const f=await fixture(t);
+  const s=await f.get();
+  const db=new Store(join(f.root,"data"),true);
+  const now=Date.now();
+  try {
+    const bond=new Relationships(db,"123");
+    bond.remember("g:10","7777","专门给你留了蛋糕",[],now,false,true,"桃子");
+    bond.remember("g:10","2222","我抽卡歪了",[],now-3600000);
+    bond.remember("g:20","3333","真聪明",[],now);
+    db.set("met:g:10:4444",13);
+    db.note("g:10","7777","看番",now);
+    db.note("g:10","2222","另一人的偏好",now);
+    db.note("p:7777","7777","只在私聊",now);
+    db.setPreferredName("g:10","7777","桃子酱");
+    db.writeDiary("g:10","2026-12-20","今天","梦");
+    db.writeDiary("g:10","2026-12-19","昨天","梦二");
+    db.writeDiary("g:20","2026-12-22","另一个群","梦三");
+    db.recordUsage({bot:"123",model:"fake",effort:"low"},now,"direct",{total_tokens:112});
+    db.recordUsage({bot:"555",model:"fake",effort:"low"},now,"direct",{total_tokens:999});
+    new Life(db,"123").observe("g:10",["美食"],now);
+    const query={...s,scope:"g:10",user:"7777"};
+    for (const scope of ["g:20","g:1*","p:7777","public",""]) {
+      assert.equal((await f.post("companion",{...query,scope})).status,403);
+    }
+    assert.equal((await f.post("companion",{...query,nonce:"no"})).status,403);
+    const data=await (await f.post("companion",query)).json() as any;
+    assert.equal(data.life.interest,"草莓甜点");
+    assert.equal(data.person.name,"桃子酱");
+    assert.equal(data.roster.length,3);
+    assert.equal(data.person.scores.affection,12);
+    assert.ok(data.person.emotions.开心>0);
+    assert.equal(data.journal.entry,"今天");
+    assert.deepEqual(data.dates,["2026-12-20","2026-12-19"]);
+    assert.equal(data.usage.total,112);
+    assert.equal(data.byKind[0].tokens,112);
+    assert.doesNotMatch(JSON.stringify(data),/另一人的偏好|另一个群|只在私聊|"3333"|fake-private-secret|creditAt/);
+    const old=await (await f.post("companion",{...query,user:"4444",date:"2026-12-19"})).json() as any;
+    assert.equal(old.journal.entry,"昨天");
+    assert.equal(old.person.scores,null);
+    assert.equal(old.person.count,13);
+    assert.equal(db.count(now),0);
+    assert.equal(db.get("met:g:10:4444"),"13");
+  } finally {db.close();}
+});
+
+test("NapCat 快捷入口只接受面板本人发起的有效请求，响应不含登录地址", async (t) => {
+  let count = 0;
+  const f = await fixture(t, true, true, async () => {
+    count++;
+  });
+  const s = await f.get();
+  assert.ok(s.status.napcatWeb);
+  assert.equal((await f.post("napcat", s, "https://example.org")).status, 403);
+  assert.equal((await f.post("napcat", { ...s, nonce: "bad" })).status, 403);
+  assert.equal(count, 0);
+  const result = await f.post("napcat", s);
+  assert.deepEqual(await result.json(), { ok: true });
+  assert.equal(count, 1);
+});
+
+test("仅面板模式保存不抢占旧进程，释放端口后手动启动", async (t) => {
+  const f = await fixture(t, false, true);
+  const old = createServer();
+  old.listen(f.port, "127.0.0.1");
+  await once(old, "listening");
+  try {
+    const s = await f.get();
+    assert.ok(s.status.standby);
+    s.fields.DAILY_LIMIT = "25";
+    assert.equal((await f.post("save", s)).status, 200);
+    const next = await f.get();
+    assert.equal(next.status.running, false);
+    assert.equal((await f.post("start", next)).status, 400);
+    assert.equal(old.listening, true);
+  } finally {
+    old.close();
+  }
+  const started = await f.post("start", await f.get());
+  assert.equal(started.status, 200);
+  const s = await f.get();
+  assert.ok(s.status.running && !s.status.standby);
+  assert.equal(s.status.limit, 25);
+});
+test("本机面板隐藏密钥，拒绝跨站读写和旧页面覆盖，配置持久化且不丢注释", async (t) => {
+  const f = await fixture(t),
+    settings = await f.get();
+  assert.equal(settings.status.running, true);
+  assert.doesNotMatch(JSON.stringify(settings), /fake-private-secret|fake-connection/);
+  assert.equal((await fetch(f.url() + "/api/settings")).status, 403);
+  assert.equal((await fetch(f.url() + "/.env")).status, 403);
+  assert.equal((await f.post("save", settings, "https://example.com")).status, 403);
+  assert.equal((await f.post("save", { ...settings, nonce: "wrong" })).status, 403);
+  const before = readFileSync(f.env, "utf8");
+  settings.groups.push({ ...groupRule("10"), enabled: false });
+  assert.equal((await f.post("save", settings)).status, 400);
+  assert.equal(readFileSync(f.env, "utf8"), before);
+  settings.groups.pop();
+  settings.groups.push({
+    ...groupRule("21"),
+    name: "周末's #1",
+    prompt: "第一行\n第二行",
+    watch: true,
+    cooldown: 7500,
+    enabled: true,
+  });
+  settings.groups.push({ ...groupRule("22"), enabled: false });
+  settings.fields.DAILY_LIMIT = "45";
+  settings.persona = "换一个人设";
+  const res = await f.post("save", settings);
+  assert.equal(res.status, 200);
+  assert.equal((await f.post("save", settings)).status, 409);
+  const after = readFileSync(f.env, "utf8");
+  assert.match(after, /# keep\r\nOPENAI_API_KEY=fake-private-secret/);
+  assert.match(after, /GROUP_IDS=10,21/);
+  await f.restart();
+  const next = await f.get();
+  assert.deepEqual(next.groups, settings.groups);
+  assert.equal(next.status.active, 2);
+  assert.equal(next.status.limit, 45);
+  assert.equal(next.persona, settings.persona);
+});
+test("空目录通过面板初始化，更新连接令牌，切换预览与正式模式，冲突端口回滚", async (t) => {
+  const f = await fixture(t, true);
+  const data = await f.get();
+  assert.equal(data.status.running, false);
+  Object.assign(data.fields, {
+    ONEBOT_TOKEN: f.token,
+    OPENAI_API_KEY: "fake-new",
+    OPENAI_MODEL: "mock",
+    BOT_QQ: "222",
+    PORT: String(f.port),
+  });
+  assert.equal((await f.post("save", data)).status, 200);
+  const s = await f.get();
+  assert.equal(s.status.dry, true);
+  assert.equal(s.status.running, true);
+  s.fields.DRY_RUN = "false";
+  s.fields.ONEBOT_TOKEN = "changed-token-xxxxxxxxxxxxxxxx";
+  assert.equal((await f.post("save", s)).status, 200);
+  const live = await f.get();
+  assert.equal(live.status.dry, false);
+  assert.equal(live.status.active, 0);
+  live.fields.PORT = new URL(f.url()).port;
+  assert.equal((await f.post("save", live)).status, 400);
+  const restored = await f.get();
+  assert.equal(restored.fields.PORT, String(f.port));
+  assert.equal(restored.status.running, true);
+});
+test("NapCat 读取群列表不会自动开群，普通保存不断线，启停和潜水可操作", async (t) => {
+  const f = await fixture(t),
+    s = await f.get();
+  const ws = new WebSocket("ws://127.0.0.1:" + f.port + "/onebot", {
+    headers: { Authorization: "Bearer " + f.token },
+  });
+  await once(ws, "open");
+  const actions: string[] = [];
+  ws.on("message", (msg) => {
+    const o = JSON.parse(msg.toString());
+    actions.push(o.action);
+    ws.send(
+      JSON.stringify({
+        status: "ok",
+        retcode: 0,
+        echo: o.echo,
+        data: [{ group_name: "测试群", group_id: 456 }],
+      }),
+    );
+  });
+  assert.deepEqual(await (await f.post("groups", s)).json(), {
+    groups: [{ name: "测试群", id: "456" }],
+  });
+  assert.equal((await f.get()).status.active, 1);
+  for (const action of ["pause", "quiet"]) {
+    for (const value of [true, false]) {
+      const res = await f.post("control", { ...s, action, value });
+      const next = (await res.json()) as any;
+      assert.equal(next[action === "pause" ? "paused" : "quiet"], value);
+    }
+  }
+  s.groups[0].enabled = false;
+  assert.equal((await f.post("save", s)).status, 200);
+  assert.equal((await f.get()).status.active, 0);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  assert.deepEqual(actions, ["get_group_list"]);
+  ws.terminate();
+});
+test("消息面板校验白名单和模式，手动预览不发包，重启保留接管和本机预览标记", async (t) => {
+  const f = await fixture(t),
+    s = await f.get();
+  const ws = new WebSocket("ws://127.0.0.1:" + f.port + "/onebot", {
+    headers: { Authorization: "Bearer " + f.token },
+  });
+  await once(ws, "open");
+  let count = 0;
+  ws.on("message", () => count++);
+  const post = (action: string, extra = {}) =>
+    f.post("messages", { ...s, action, scope: "g:10", dry: true, ...extra });
+  const send = { text: "只在面板显示" };
+  assert.equal((await post("send", send)).status, 409);
+  for (const scope of ["g:999", "p:10", "g:10:123", null]) {
+    assert.equal((await post("takeover", { scope, manual: true })).status, 403);
+  }
+  assert.equal((await post("takeover", { manual: true })).status, 200);
+  assert.equal((await post("send", { ...send, dry: false })).status, 409);
+  assert.equal((await post("send", { image: "bad" })).status, 400);
+  assert.equal((await post("send", { sticker: "../secret" })).status, 400);
+  const result = (await (await post("send", send)).json()) as any;
+  assert.equal(result.lines[0].text, send.text);
+  assert.equal(result.lines[0].preview, true);
+  assert.equal(result.lines[0].from, "me");
+  assert.equal(count, 0);
+  ws.terminate();
+  await f.restart();
+  const fresh = await f.get();
+  const view = (await (
+    await f.post("messages", { ...fresh, action: "read", scope: "" })
+  ).json()) as any;
+  assert.equal(view.lines[0].text, send.text);
+  assert.equal(view.lines[0].preview, true);
+  assert.equal(view.rooms[0].manual, true);
+});
+
+test("补取历史限定原群和私聊，跨页去重，重启可读，清空仅影响本地当前会话", async (t) => {
+  const f = await fixture(t);
+  let s = await f.get();
+  s.fields.PRIVATE_QQS = "456";
+  assert.equal((await f.post("save", s)).status, 200);
+  s = await f.get();
+  const ws = new WebSocket("ws://127.0.0.1:" + f.port + "/onebot", {
+    headers: { Authorization: "Bearer " + f.token },
+  });
+  await once(ws, "open");
+  const actions: any[] = [];
+  const time = Math.floor(Date.now() / 1000) - 86400;
+  ws.on("message", (buf) => {
+    const req = JSON.parse(buf.toString());
+    actions.push(req);
+    const group = req.action === "get_group_msg_history";
+    const row = (id: number) => ({
+      self_id: 123,
+      user_id: 456,
+      message_type: group ? "group" : "private",
+      group_id: group ? 10 : undefined,
+      time: time + id,
+      message_id: id,
+      sender: { nickname: "昵称" },
+      message: [{ type: "at", data: { qq: 123 } }, say("旧消息" + id)],
+    });
+    const messages = group
+      ? Array.from({ length: 50 }, (_, i) => row(i + (req.params.message_seq ? 1 : 50))).reverse()
+      : [
+          row(51),
+          { ...row(52), user_id: 123, target_id: 456 },
+          { ...row(53), user_id: 127 },
+          { ...row(54), self_id: 999 },
+          { ...row(55), user_id: 123, target_id: 888 },
+        ];
+    ws.send(JSON.stringify({ status: "ok", retcode: 0, echo: req.echo, data: { messages } }));
+  });
+  const call = (action: string, scope = "g:10", extra = {}) =>
+    f.post("messages", { ...s, scope, action, ...extra });
+  const read = async (action: string, scope = "g:10", extra = {}) => {
+    const r = await call(action, scope, extra);
+    assert.equal(r.status, 200);
+    return (await r.json()) as any;
+  };
+  assert.equal((await call("syncHistory", "g:20")).status, 403);
+  assert.equal((await call("syncHistory", "p:777")).status, 403);
+  assert.equal((await read("syncHistory")).added, 50);
+  assert.equal((await read("syncHistory")).added, 0);
+  assert.equal((await read("syncHistory", "g:10", { earlier: true })).added, 49);
+  assert.equal((await read("syncHistory", "p:456")).added, 2);
+  assert.equal(actions[0].action, "get_group_msg_history");
+  assert.equal(actions[0].params.group_id, "10");
+  assert.equal(actions[2].params.message_seq, "50");
+  assert.equal(actions[3].action, "get_friend_msg_history");
+  assert.equal(actions[3].params.user_id, "456");
+  assert.equal(actions.length, 4);
+  assert.equal((await f.get()).status.used, 0);
+  ws.terminate();
+  await f.restart();
+  s = await f.get();
+  const page = await read("history");
+  assert.equal(page.more, true);
+  assert.equal(page.lines.length, 80);
+  assert.equal(page.lines.at(-1).text, "@小酥 旧消息99");
+  const match = await read("history", "g:10", { filter: { term: "旧消息99" } });
+  assert.equal(match.total, 1);
+  assert.equal(match.through, time * 1000 + 1000);
+  assert.equal((await read("historyContext", "g:10", { id: match.lines[0].id })).lines.length, 6);
+  assert.equal((await call("historyContext", "p:456", { id: match.lines[0].id })).status, 400);
+  assert.equal((await call("history", "g:10", { filter: { term: "x".repeat(101) } })).status, 400);
+  const old = await read("history", "g:10", { before: page.lines[0].id });
+  assert.equal(old.lines.length, 19);
+  assert.equal(old.lines[0].text, "@小酥 旧消息1");
+  assert.equal((await call("clearHistory", "g:10", { confirm: "p:456" })).status, 400);
+  await read("clearHistory", "g:10", { confirm: "g:10" });
+  assert.equal((await read("history")).lines.length, 0);
+  assert.equal((await read("history", "p:456")).lines.length, 2);
+});
+
+test("图库只允许有效图片和安全名称，移出后保留原件", async (t) => {
+  const f = await fixture(t),
+    s = await f.get();
+  const image = (
+    await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+      .png()
+      .toBuffer()
+  ).toString("base64");
+  const body = { ...s, action: "add", name: "哈哈", image };
+  for (const bad of [{ name: "../aaa" }, { name: "aux" }, { image: "bad" }]) {
+    assert.equal((await f.post("stickers", { ...body, ...bad })).status, 400);
+  }
+  const add = await f.post("stickers", body);
+  assert.deepEqual(await add.json(), { files: ["哈哈.png"] });
+  assert.equal((await f.post("stickers", body)).status, 400);
+  const moved = await f.post("stickers", { ...s, action: "archive", name: "哈哈.png" });
+  assert.deepEqual(await moved.json(), { files: [] });
+  assert.ok(readFileSync(f.env, "utf8").includes("OPENAI_API_KEY=fake-private-secret"));
+});
+test("续聊默认三十分钟二十轮，旧值可升级，拒绝越界且重启保留", async (t) => {
+  const f = await fixture(t);
+  const s = await f.get();
+  assert.equal(s.fields.CONTEXT_SECONDS, "1800");
+  assert.equal(s.fields.HISTORY_TURNS, "20");
+  s.fields.CONTEXT_SECONDS = "180";
+  s.fields.HISTORY_TURNS = "8";
+  assert.equal((await f.post("save", s)).status, 200);
+  const next = await f.get();
+  next.fields.HISTORY_TURNS = "21";
+  assert.equal((await f.post("save", next)).status, 400);
+  next.fields.CONTEXT_SECONDS = "1800";
+  next.fields.HISTORY_TURNS = "20";
+  assert.equal((await f.post("save", next)).status, 200);
+  await f.restart();
+  const saved = await f.get();
+  assert.equal(saved.fields.HISTORY_TURNS, "20");
+  assert.equal(saved.fields.CONTEXT_SECONDS, "1800");
+});
+
+test("分群触发、独立提示、冷却与主动开关，停用时丢弃在途回复", async (t) => {
+  const a = {
+    ...groupRule("10"),
+    at: false,
+    aliases: "群一",
+    prompt: "只谈棋",
+    watch: false,
+    cooldown: 6000,
+  };
+  const b = { ...groupRule("20"), named: false, prompt: "只谈番", watch: true, poke: false };
+  const f = await fake(t, {
+    rules: new Map([
+      ["10", a],
+      ["20", b],
+    ]),
+    watch: false,
+    minimum: 2,
+  });
+  f.push(group([at]));
+  f.push(group([say("小酥")], 20));
+  f.push(group([say("群一")]));
+  f.push(group([at], 20));
+  await until(() => f.sent.length === 2);
+  await f.idle();
+  const ca = f.requests.find((r) => r.context.name === "群一").context;
+  assert.equal(ca.groupStyle, "只谈棋");
+  const cb = f.requests.find((r) => r.context.groupStyle === "只谈番").context;
+  assert.equal(cb.name, "小酥");
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.bot.rooms.get("g:10")!.next - f.bot.now(), 6000);
+  f.advance(610000);
+  for (const id of [10, 20]) {
+    // 换人闲聊，单独验证主动看群，不触发原发起人的自然续聊。
+    f.push(group([say("闲聊")], id, 2222));
+    f.push(group([say("继续")], id, 3333));
+  }
+  await f.idle();
+  f.bot.tick(true);
+  await until(() => f.sent.length === 3);
+  await f.idle();
+  assert.equal(f.sent[2].params.group_id, 20);
+  f.advance(10000);
+  f.sim.wait = 150;
+  f.push(group([at], 20));
+  await until(() => f.requests.length === 4);
+  f.bot.update({ ...f.c, groups: new Set(["10"]) });
+  await delay(250);
+  f.push(group([at], 20));
+  await f.idle();
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.sent.length, 3);
+  f.push(group([say("群一")]));
+  await until(() => f.sent.length === 4);
+  assert.equal(f.sent[3].params.group_id, 10);
+});
+
+test("面板知识库校验版本、账号范围和会话，重启后仍可检索", async t => {
+  const f = await fixture(t);
+  const settings = await f.get();
+  const auth = {nonce:settings.nonce,version:settings.status.version};
+  const item = { ...auth,action:"save",title:"机甲饼干",scope:"g:10",category:"群聊文化",body:"饼干很硬" };
+  assert.equal((await f.post("knowledge",{...item,nonce:"invalid"})).status,403);
+  assert.equal((await f.post("knowledge",{...item,version:"invalid"})).status,409);
+  assert.equal((await f.post("knowledge",{...item,scope:"g:20"})).status,400);
+  assert.equal((await f.post("knowledge",item)).status,200);
+  await f.restart();
+  const s = await f.get();
+  const preview = {nonce:s.nonce,version:s.status.version,action:"preview",term:item.title};
+  for (const scope of ["shared","g:10","g:20"]) {
+    const res = await f.post("knowledge",{...preview,scope});
+    if (scope === "g:20") { assert.equal(res.status,400); continue; }
+    const {hits} = await res.json() as any;
+    assert.equal(hits.length,scope === "shared" ? 0 : 1);
+  }
+});

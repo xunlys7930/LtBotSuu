@@ -1,0 +1,399 @@
+import type { Bot } from "./bot.ts";
+import type { Event, Send } from "./onebot.ts";
+import { parseContent } from "./onebot.ts";
+import { compress, thumbnail, type Segment } from "./media.ts";
+import { clean } from "./model.ts";
+import { day } from "./store.ts";
+
+type HistoryFilter = { term?: string; start?: string; end?: string; snapshot?: number };
+
+function midnight(value: string, nextDay = false) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Error("请检查日期");
+  const d = new Date(value + "T00:00:00");
+  if (day(d.getTime()) !== value) throw Error("请检查日期");
+  if (nextDay) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+type Line = {
+  id: number;
+  time: number;
+  scope: string;
+  from: "member" | "bot" | "me";
+  name: string;
+  text: string;
+  image: boolean;
+  preview?: boolean;
+};
+
+// 展示用的消息和模型上下文分开。图片只用会话和序号按需读取。
+export class Inbox {
+  private bot: Bot;
+  private send: Send;
+  private media = new Map<number, { scope: string; ref: string; at: number }>();
+  private get db() {
+    return this.bot.db.db;
+  }
+  private get account() {
+    return this.bot.c.bot;
+  }
+  private held = new Set<string>();
+  private sending = new Set<string>();
+
+  constructor(bot: Bot, send: Send) {
+    this.bot = bot;
+    this.send = send;
+    for (const scope of this.scopes()) {
+      if (bot.db.get(this.key(scope)) === "1") this.held.add(scope);
+    }
+  }
+  private key(scope: string) {
+    return "manual:" + this.bot.c.bot + ":" + scope;
+  }
+  private scopes() {
+    const c = this.bot.c;
+    return [...Array.from(c.groups, (id) => "g:" + id), ...Array.from(c.friends, (id) => "p:" + id)];
+  }
+  allowed(scope: string) {
+    if (typeof scope !== "string") return false;
+    const c = this.bot.c;
+    return scope.startsWith("g:")
+      ? c.groups.has(scope.slice(2))
+      : scope.startsWith("p:") && c.friends.has(scope.slice(2));
+  }
+  manual(scope: string) {
+    return this.held.has(scope);
+  }
+  setManual(scope: string, value: boolean) {
+    if (!this.allowed(scope) || typeof value !== "boolean") throw Error("请检查会话");
+    if (this.sending.has(scope)) throw Error("当前会话正在发送消息，请稍后再试");
+    this.bot.db.set(this.key(scope), Number(value));
+    if (value) this.held.add(scope);
+    else this.held.delete(scope);
+  }
+  prune() {
+    const cutoff = this.bot.now() - 30 * 60000;
+    for (const [id, item] of this.media)
+      if (item.at <= cutoff || !this.allowed(item.scope)) this.media.delete(id);
+    for (const scope of this.held) {
+      if (this.allowed(scope)) continue;
+      this.held.delete(scope);
+      this.bot.db.set(this.key(scope), 0);
+    }
+  }
+  private append(
+    scope: string,
+    from: Line["from"],
+    name: string,
+    text: string,
+    image: string | undefined,
+    remote: string | null,
+    time: number,
+    preview = false,
+  ) {
+    if (this.bot.stopped || !this.allowed(scope)) return false;
+    const body = image && from !== "member" ? (text ? text + " " : "") + "[图片]" : text;
+    const row = this.db
+      .prepare(
+        `INSERT INTO chat_history(bot,scope,remote,time,origin,name,body,preview)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(bot,scope,remote) DO NOTHING`,
+      )
+      .run(this.account, scope, remote, time, from, name, body, Number(preview));
+    if (!row.changes) return false;
+    if (image) {
+      this.media.set(Number(row.lastInsertRowid), { scope, ref: image, at: this.bot.now() });
+      if (this.media.size > 48) this.media.delete(this.media.keys().next().value!);
+    }
+    return true;
+  }
+  private content(event: Pick<Event, "text" | "at" | "quote">) {
+    return (
+      (event.at ? "@" + this.bot.c.aliases[0] + " " : "") +
+      (event.text || (event.quote ? "[回复]" : ""))
+    );
+  }
+  receive(e: Event, raw: unknown) {
+    const sender = (raw as { sender?: { card?: unknown; nickname?: unknown } }).sender;
+    const name = clean(sender?.card, 32) || clean(sender?.nickname, 32) || e.user;
+    this.append(
+      e.scope,
+      "member",
+      name,
+      this.content(e),
+      e.image,
+      e.poke ? null : e.id.split(":").at(-1)!,
+      e.time,
+    );
+  }
+  private cursorKey(scope: string) {
+    return "historyCursor:" + this.account + ":" + scope;
+  }
+  // QQ 翻页只能从上次返回的那批消息继续。本地可能有更早的孤立记录。
+  syncCursor(scope: string) {
+    if (!this.allowed(scope)) return;
+    const saved = this.bot.db.get(this.cursorKey(scope));
+    if (saved) return JSON.parse(saved) as { remote: string; time: number; seq: number };
+  }
+  importMessages(
+    scope: string,
+    rows: unknown[],
+    cursor?: { remote: string; time: number; seq: number },
+  ) {
+    if (this.bot.stopped || !this.allowed(scope)) throw Error("请检查会话");
+    const target = scope.slice(2),
+      group = scope.startsWith("g:");
+    let added = 0,
+      valid = 0;
+    let first: { remote: string; time: number; seq: number } | undefined;
+    this.db.exec("BEGIN");
+    try {
+      const ordered = rows
+        .filter((r): r is Record<string, any> => !!r && typeof r === "object")
+        .sort((a, b) => Number(a.time) - Number(b.time) || Number(a.real_seq) - Number(b.real_seq));
+      for (const row of ordered) {
+        const sender = String(row.user_id),
+          own = sender === this.account;
+        if (
+          String(row.self_id) !== this.account ||
+          !/^[1-9]\d{0,15}$/.test(sender) ||
+          !/^-?\d{1,20}$/.test(String(row.message_id)) ||
+          !Array.isArray(row.message) ||
+          !Number.isSafeInteger(row.time) ||
+          row.time <= 0
+        )
+          continue;
+        if (group) {
+          if (row.message_type !== "group" || String(row.group_id) !== target) continue;
+        } else {
+          if (
+            row.message_type !== "private" ||
+            (!own && sender !== target) ||
+            (row.target_id != null && String(row.target_id) !== (own ? target : this.account))
+          )
+            continue;
+        }
+        const time = row.time < 1e12 ? row.time * 1000 : row.time;
+        if (time > this.bot.now() + 120000) continue;
+        valid++;
+        const remote = String(row.message_id);
+        const seq = Number.isSafeInteger(Number(row.real_seq)) ? Number(row.real_seq) : 0;
+        if (!first || time < first.time || (time === first.time && seq < first.seq))
+          first = { remote, time, seq };
+        const event = parseContent(this.bot.c, scope, row.message);
+        const name = own
+          ? "我"
+          : clean(row.sender?.card, 32) || clean(row.sender?.nickname, 32) || sender;
+        if (
+          this.append(
+            scope,
+            own ? "me" : "member",
+            name,
+            this.content(event) || "[其他消息]",
+            undefined,
+            String(row.message_id),
+            time,
+          )
+        )
+          added++;
+      }
+      const advanced =
+        !!first &&
+        (!cursor ||
+          (first.remote !== cursor.remote &&
+            (first.time < cursor.time ||
+              (first.time === cursor.time && (!first.seq || !cursor.seq || first.seq < cursor.seq)))));
+      if (advanced) this.bot.db.set(this.cursorKey(scope), JSON.stringify(first));
+      this.db.exec("COMMIT");
+      return { added, valid, advanced };
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  clear(scope: string) {
+    if (!this.allowed(scope)) return;
+    this.db.prepare("DELETE FROM chat_history WHERE bot=? AND scope=?").run(this.account, scope);
+    this.bot.db.set(this.cursorKey(scope), "");
+    for (const [id, item] of this.media) if (item.scope === scope) this.media.delete(id);
+  }
+  private line(row: Record<string, unknown>, archive = false): Line {
+    const id = Number(row.id),
+      image = !archive && this.media.has(id);
+    const text = String(row.body);
+    return {
+      id,
+      scope: String(row.scope),
+      time: Number(row.time),
+      from: row.origin as Line["from"],
+      name: String(row.name),
+      preview: !!row.preview,
+      image,
+      text: image && row.origin !== "member" ? text.replace(/ ?\[图片\]$/, "") : text,
+    };
+  }
+  context(scope: string, id: number) {
+    if (!this.allowed(scope) || !Number.isSafeInteger(id)) throw Error("请检查会话和消息");
+    const sql = "SELECT * FROM chat_history WHERE bot=? AND scope=?";
+    const match = this.db.prepare(sql + " AND id=?").get(this.account, scope, id);
+    if (!match) throw Error("请检查历史记录是否已清空");
+    const args = [this.account, scope, match.time, id];
+    const before = this.db
+      .prepare(sql + " AND (time,id)<(?,?) ORDER BY time DESC,id DESC LIMIT 5")
+      .all(...args);
+    const after = this.db.prepare(sql + " AND (time,id)>(?,?) ORDER BY time,id LIMIT 5").all(...args);
+    return { lines: [...before.reverse(), match, ...after].map((x) => this.line(x, true)) };
+  }
+  page(scope: string, before?: number, filter?: HistoryFilter) {
+    if (!this.allowed(scope)) return { lines: [], more: false };
+    let where = "bot=? AND scope=?";
+    const params: (string | number)[] = [this.account, scope];
+    let meta;
+    if (filter !== undefined) {
+      if (!filter || typeof filter !== "object" || Array.isArray(filter)) throw Error("请检查搜索条件");
+      const { term = "", start = "", end = "" } = filter;
+      if (typeof term !== "string" || term.length > 100 || term.includes("\0"))
+        throw Error("请检查关键词，最多 100 字");
+      const from = start === "" ? 0 : midnight(start);
+      const until = end === "" ? Number.MAX_SAFE_INTEGER : midnight(end, true);
+      if (from >= until) throw Error("请检查起止日期，开始日期不能晚于结束日期");
+      // 固定本次搜索的上界，翻页途中到达的新消息留到刷新时再显示。
+      const snapshot =
+        filter.snapshot ??
+        Number(
+          this.db
+            .prepare("SELECT coalesce(max(id),0) AS last FROM chat_history WHERE bot=? AND scope=?")
+            .get(...params)?.last,
+        );
+      if (!Number.isSafeInteger(snapshot) || snapshot < 0) throw Error("请检查历史记录页码");
+      where += " AND time>=? AND time<? AND id<=?";
+      params.push(from, until, snapshot);
+      if (term.trim()) {
+        where += " AND (instr(lower(body),lower(?))>0 OR instr(lower(name),lower(?))>0)";
+        params.push(term.trim(), term.trim());
+      }
+      const total = Number(
+        this.db.prepare("SELECT count(*) AS n FROM chat_history WHERE " + where).get(...params)?.n,
+      );
+      meta = { total, snapshot, through: this.syncCursor(scope)?.time };
+    }
+    const cursor =
+      before &&
+      this.db
+        .prepare("SELECT time FROM chat_history WHERE bot=? AND scope=? AND id=?")
+        .get(this.account, scope, before);
+    if (before && !cursor) throw Error("请检查历史记录是否已清空");
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM chat_history WHERE ${where} AND (time,id)<(?,?)
+      ORDER BY time DESC,id DESC LIMIT 81`,
+      )
+      .all(...params, cursor ? cursor.time : Number.MAX_SAFE_INTEGER, before || 0);
+    return {
+      ...meta,
+      lines: rows
+        .slice(0, 80)
+        .reverse()
+        .map((x) => this.line(x, !!filter)),
+      more: rows.length > 80,
+    };
+  }
+  read(scope: string) {
+    this.prune();
+    const last = this.db.prepare(
+      "SELECT * FROM chat_history WHERE bot=? AND scope=? ORDER BY time DESC,id DESC LIMIT 1",
+    );
+    const peer = this.db.prepare(
+      "SELECT name FROM chat_history WHERE bot=? AND scope=? AND origin='member' ORDER BY time DESC,id DESC LIMIT 1",
+    );
+    const rooms = this.scopes().map((key) => {
+      const id = key.slice(2),
+        group = key.startsWith("g:");
+      const name = group ? this.bot.c.rules.get(id)?.name : peer.get(this.account, key)?.name;
+      const row = last.get(this.account, key);
+      return {
+        scope: key,
+        name: name || (group ? "QQ群 " : "QQ ") + id,
+        manual: this.manual(key),
+        last: row && this.line(row),
+      };
+    });
+    rooms.sort(
+      (a, b) => (b.last?.time ?? 0) - (a.last?.time ?? 0) || (b.last?.id ?? 0) - (a.last?.id ?? 0),
+    );
+    const selected = scope || rooms[0]?.scope || "";
+    return { rooms, selected, ...this.page(selected) };
+  }
+  async picture(scope: string, id: number) {
+    this.prune();
+    const item = this.media.get(id);
+    if (!item || item.scope !== scope) return;
+    const url = item.ref.startsWith("data:") ? item.ref : await thumbnail(item.ref);
+    if (this.allowed(scope) && this.media.get(id) === item) return url;
+  }
+  async deliver(scope: string, parts: Segment[], from: "me" | "bot") {
+    if (this.bot.stopped || !this.allowed(scope) || this.manual(scope) !== (from === "me")) return;
+    if (parts.some((part, i) => part.type !== "image" && part.type !== "text" &&
+        !(part.type === "reply" && i === 0 && parts.length > 1 && from === "bot" &&
+          scope.startsWith("g:") && /^-?\d{1,20}$/.test(String(part.data.id))))) return;
+    // 手动预览只出现在当前会话，避免进入控制台或全局预览条。
+    const result = from === "me" && this.bot.c.dry ? "preview" : await this.send(scope, parts);
+    if (!result) return;
+    let text = "",
+      image: string | undefined;
+    for (const part of parts) {
+      if (part.type === "text") text += part.data.text;
+      if (part.type === "image") image = imageData(part);
+    }
+    this.append(
+      scope,
+      from,
+      from === "me" ? "我" : this.bot.c.aliases[0],
+      text,
+      image,
+      this.bot.c.dry ? null : result,
+      this.bot.now(),
+      this.bot.c.dry,
+    );
+    return result;
+  }
+  async post(scope: string, input: { text?: unknown; image?: unknown; sticker?: unknown }) {
+    if (!this.manual(scope) || this.sending.has(scope)) throw Error("请检查接管状态或等待发送完成");
+    this.sending.add(scope);
+    try {
+      const parts: Segment[] = [];
+      if (typeof input.text === "string" && input.text.trim()) {
+        if (input.text.length > 1000) throw Error("请检查消息长度");
+        const text = clean(input.text, 1000);
+        if (text) parts.push({ type: "text", data: { text } });
+      }
+      if (input.sticker !== undefined) {
+        const item = this.bot.art.find((a) => a.label === input.sticker && a.seg.type === "image");
+        if (!item || input.image !== undefined) throw Error("请检查表情是否仍在图库");
+        parts.push(item.seg);
+      } else if (input.image !== undefined) {
+        if (typeof input.image !== "string" || input.image.length > 2796204)
+          throw Error("请检查图片大小");
+        const bytes = Buffer.from(input.image, "base64");
+        const url = bytes.length <= 2097152 && (await compress(bytes, 1600).catch(() => null));
+        if (!url) throw Error("请检查图片格式和大小");
+        parts.push({ type: "image", data: { file: "base64://" + url.split(",")[1] } });
+      }
+      if (!parts.length) throw Error("请填写消息或选择图片");
+      return await this.deliver(scope, parts, "me");
+    } finally {
+      this.sending.delete(scope);
+    }
+  }
+}
+
+export function imageData(part: Segment) {
+  const raw = String(part.data.file).slice("base64://".length);
+  const type = raw.startsWith("iVBOR")
+    ? "png"
+    : raw.startsWith("R0lG")
+      ? "gif"
+      : raw.startsWith("UklGR")
+        ? "webp"
+        : "jpeg";
+  return "data:image/" + type + ";base64," + raw;
+}
