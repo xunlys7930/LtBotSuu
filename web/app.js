@@ -90,7 +90,7 @@ async function api(route, body) {
     headers,
     method: body ? "POST" : "GET",
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(route === "knowledge" && body?.action === "research" ? 65000 : 14000),
+    signal: AbortSignal.timeout(route === "simulate" || (route === "knowledge" && body?.action === "research") ? 65000 : 14000),
   });
   const data = await res.json();
   if (!res.ok) throw Error(data.error || "操作失败");

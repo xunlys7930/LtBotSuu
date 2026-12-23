@@ -153,7 +153,7 @@ export function quickSearch({ html: h, icon, session, groups, tabs, goto, api, s
       .map(g => item(session.name(g) || groupName(g), (g.enabled ? "消息" : "已停用") + " · " + g.id, "groups",
         g.enabled ? "messages" : "groups", g.enabled ? { scope: "g:" + g.id } : { config: g.id })).join(""));
     results += section("功能", Object.entries(tabs).filter(([k, name]) =>
-      matches(q, name, ({members:"记忆关系好感档案找人",messages:"聊天记录历史",companion:"日记心情用量",plug:"NapCat"})[k]))
+      matches(q, name, ({members:"记忆关系好感档案找人共同回忆生日约定",messages:"聊天记录历史",companion:"日记心情用量模拟聊天饱腹感精力无聊度投喂今日生活",plug:"NapCat"})[k]))
       .map(([k, name]) => item(name, "", k, k)).join(""));
     list.innerHTML = results || '<p class="empty">' + (loading ? "正在查找…" : "没有匹配项，试试 QQ 号或在「群友」中读取本群成员。") + '</p>';
     d.querySelector("[role=status]").textContent = problem || (loading ? "正在读取本机群友…" :

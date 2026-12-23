@@ -22,8 +22,9 @@ export class Store {
   db: DatabaseSync;
   usage: DatabaseSync;
   constructor(dir: string, dry: boolean) {
-    mkdirSync(dir, { recursive: true });
-    this.usage = new DatabaseSync(join(dir, "quota.sqlite"));
+    const memory=dir===":memory:";
+    if (!memory) mkdirSync(dir, { recursive: true });
+    this.usage = new DatabaseSync(memory ? dir : join(dir, "quota.sqlite"));
     this.usage.exec(`
       PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS quota(day TEXT PRIMARY KEY,n INTEGER,background INTEGER,watch INTEGER);
@@ -33,7 +34,7 @@ export class Store {
         reports INTEGER,input INTEGER,cached INTEGER,output INTEGER,reasoning INTEGER,total INTEGER,
         PRIMARY KEY(day,bot,model,effort,kind));
     `);
-    this.db = new DatabaseSync(join(dir, dry ? "preview.sqlite" : "live.sqlite"));
+    this.db = new DatabaseSync(memory ? dir : join(dir, dry ? "preview.sqlite" : "live.sqlite"));
     this.db.exec(`
       PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY,v TEXT);

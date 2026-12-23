@@ -4,6 +4,7 @@ import { embed, cosine } from "./embedding.ts";
 import { attitudeOf, hostile } from "./attitude.ts";
 import { noMemory, asksForSilence } from "./intent.ts";
 import { recallIntent } from "./recall.ts";
+import { foodFor } from "./meals.ts";
 
 // 只在当前群短时保留公开对话。内部用真实账号对齐，发给模型时重新编号。
 type Line = { user: string; text: string; time: number; id: string; displayName?: string };
@@ -24,7 +25,10 @@ function focus(s:string) {
   return s.replace(/^(?:你|我|咱们|大家)?也?(?:今天|明天|现在|最近|刚才|这次)?(?:能不能|可不可以|可以|请你|想请你|帮我)?(?:给我)?(?:最?喜欢|觉得|想要|想问|想|知道|认识|介绍|推荐|怎么学|怎么看|有道|有个|能帮|能说)?(?:一[个部本下只道]|点|什么)?/,"")
     .replace(/(?:怎么样|好不好|是什么|可不可以|行不行|为什么|能不能|有没有|怎么做|吗|呢|呀|啊|吧)$/,"");
 }
-function sameTopic(a: string, b: string) {
+function sameTopic(a: string, b: string,names:string[]) {
+  if (foodFor(a,names) && foodFor(b,names)) return true;
+  if ((/可爱|夸夸|好萌|真乖/.test(a) && /^(?:可|还|明明|但是)?[她你它](?:昨天|刚刚|今天|上次|刚才)?.{0,5}(?:骂我|嫌我|说我|喊我|叫我)/.test(b)) ||
+      (/骂我|嫌我|说我|喊我|叫我/.test(a) && /^(?:那|这|所以)(?:只能)?说明你/.test(b))) return true;
   if (subjects.some(p => p.test(a) && p.test(b))) return true;
   // 不在预设场景里的作品、事物也能靠重复的实词串关联，排除常见提问开头。
   if (a === b) return a.length>=5 && !filler.test(a);
@@ -48,7 +52,7 @@ export function related(a: Line, b: Line, names: string[]) {
   const text = stripName(b.text, names);
   const first=stripName(a.text,names);
   if (!first || !text || brief.test(first) || brief.test(text)) return false;
-  return sameTopic(first,text) || replyCue(text,Math.abs(a.time-b.time));
+  return sameTopic(first,text,names) || replyCue(text,Math.abs(a.time-b.time));
 }
 
 function replyCue(text:string,elapsed:number) {
@@ -103,7 +107,7 @@ export function discussionUsers(batch: Event[], names: string[], semantic?: (a:E
       if (e.quote || prev.e.quote) {
         if (e.quote===prev.line.id || (e.quote && e.quote===prev.e.quote)) strength=4;
       } else if (text && prev.text && !brief.test(text) && !brief.test(prev.text)) {
-        strength=sameTopic(prev.text,text) ? 3 : semantic?.(prev.e,e) ? 2 :
+        strength=sameTopic(prev.text,text,names) ? 3 : semantic?.(prev.e,e) ? 2 :
           replyCue(text,line.time-prev.line.time) ? 1 : 0;
       }
       if (strength>rank) { rank=strength; parent=prev.e.user; }

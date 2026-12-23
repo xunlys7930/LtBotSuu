@@ -17,13 +17,13 @@ export function correctsTurn(text: string) {
 
 // 只保留当前批次更正后的个人陈述。没有明确更正时，独立的两项偏好都能保留。
 export function memoryLines(lines: string[]) {
-  let keep: string[] = [];
-  for (let line of lines) {
+  let keep: {line:string;index:number}[] = [];
+  for (let [index,line] of lines.entries()) {
     if (correctsTurn(line)) {
       keep = [];
       line = line.replace(correction,"").replace(/^不对/,"").replace(/^[,，。!！:：\s]+/,"");
     }
-    if (line) keep.push(line);
+    if (line) keep.push({line,index});
   }
   return keep;
 }

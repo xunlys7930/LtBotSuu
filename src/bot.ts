@@ -4,6 +4,7 @@ import { aliases, groupRule } from "./groups.ts";
 import { Store, day } from "./store.ts";
 import { Model, clean, conversationalText, type Reply, type ReadTool } from "./model.ts";
 import { Life } from "./companion.ts";
+import { offersFor, servingHints } from "./meals.ts";
 import { attitudeOf, hostile, resolveAttitude, type Attitude } from "./attitude.ts";
 import { findJoke, JokeMemory, keyStage, stripName, type KeyStage } from "./jokes.ts";
 import { ChatStyle, memeCue, nextFeeling, sceneOf, serious, toneQuote, type Feeling } from "./chat-style.ts";
@@ -281,7 +282,7 @@ export class Bot {
     this.db.forget(scope, user);
     this.relationships.forget(scope, user);
     this.games.forget(scope,user,this.now());
-    if (scope==="p:"+user) this.life.forgetPrivate(user);
+    this.life.forget(scope,user);
     const r = this.getRoom(scope);
     r.answers.forget(user);
     if (r.refused?.user === user) r.refused = undefined;
@@ -297,6 +298,21 @@ export class Bot {
     r.batch = r.batch.filter((e) => e.user !== user);
     r.recent = r.recent.filter((e) => e.user !== user);
     r.unanswered = r.unanswered.filter(e => e.user !== user);
+  }
+  correctMemory(scope:string,user:string,token:string,value:string|null) {
+    const room=this.rooms.get(scope);
+    if (room?.participants.has(user) || room?.batch.some(e=>e.user===user) ||
+        (room?.busy && room.discussion.has(user))) return "stale";
+    const result=this.relationships.correct(scope,user,token,value,this.now());
+    if (result==="ok" && room) {
+      room.threads.delete(user);
+      room.awaiting.delete(user);
+      room.answers.forget(user);
+      if (room.discussion.has(user)) room.discussion.clear();
+      room.recent=room.recent.filter(e=>e.user!==user);
+      room.unanswered=room.unanswered.filter(e=>e.user!==user);
+    }
+    return result;
   }
   setQuiet(quiet: boolean) {
     this.db.set("quiet", Number(quiet));
@@ -890,6 +906,10 @@ export class Bot {
     const participants=[...new Set([...users,...sharedLines.map(line=>line.user).filter(Boolean)])];
     const relaxed=social && scene!=="被吐槽" && !nicknameChanges.size && !story && !board && !supportFromPeer && !replyingToPeer &&
       !/别闹|别叫|不要叫|别开玩笑|认真|正经|不想聊|对不起|抱歉/.test(query);
+    const offers=direct && relaxed && !chatRecall && !passive ? offersFor(events,names,skipMemory) : [];
+    const servings=offers.length ? this.life.prepare(scope,offers,now) : [];
+    const invite=!!relaxed && !servings.length && !chatRecall && !skipMemory.size &&
+      !events.some(e=>e.mention || e.quote || e.image || e.poke || e.beforeCall);
     const groupContext=group && relaxed && (together || users.length===1)
       ? this.relationships.groupContext(scope,participants,now,
         (this.rule(scope)?.watch ?? this.c.watch) && this.db.get("quiet")!=="1",!!single && !together,single ? displays.get(single) : undefined)
@@ -899,6 +919,8 @@ export class Bot {
     const tool = canResign ? {name:"resign_game" as const,description:"当前发言者在本局主动认输。reply 写给这位棋手的一句短话，不含玩家编号或棋盘。"} :
       !board && social && single && !together && !passive && !image && !events.some(e=>e.quote || e.poke)
       ? this.readTool(scope,single,line) : undefined;
+    const relationship=single && !together && !passive
+      ? this.relationships.describe(scope,single,prompt,now,invite) : undefined;
     const generated = local ?? await this.model.run(
       passive ? "watch" : kind,
       {
@@ -928,7 +950,8 @@ export class Bot {
         scene: group ? "群聊" : "私聊",
         time: new Date(now).toLocaleString("zh-CN"),
         mood: this.db.mood(scope, now),
-        life:social ? this.life.describe(scope,now) : undefined,
+        life:social ? this.life.describe(scope,now,false,servings.length ? "" : prompt) : undefined,
+        servings:servings.length ? servingHints(servings,users) : undefined,
         opening: events[0].greeting ? "熟面孔刚来打招呼，可以顺着这句欢迎一下，别催、别翻旧事，没必要接就沉默" :
           kind === "watch" ? opening(events, now, this.db.mood(scope, now)) : undefined,
         groupContext,
@@ -951,8 +974,7 @@ export class Bot {
           notes: together || kind==="watch" ? [] : this.db.notes(scope, u),
           shared: group && !together && kind!=="watch" ? this.db.notes("public", u) : [],
           interactions: together || kind==="watch" ? undefined : Number(this.db.get("met:" + scope + ":" + u)),
-          relationship: !together && kind === "direct" && !passive
-            ? this.relationships.describe(scope, u, query, now) : undefined,
+          relationship,
         })),
         knowledge: knowledge.length ? knowledge : undefined,
         suggestSlang: suggestSlang || undefined,
@@ -1055,7 +1077,8 @@ export class Bot {
     });
     r.next = end + (this.rule(scope)?.cooldown ?? this.c.cooldown);
     if (sticker) r.lastSticker = { label: sticker.label, time: end };
-    this.db.feel(scope, decision.mood, end);
+    const confirmed=!offended && delivered.length===parts.length && decision.reply ? servings : [];
+    this.db.feel(scope, confirmed.some(s=>s.receipt) ? 1 : decision.mood, end);
     if (group) {
       // 只移除已经接住的消息。请求途中到达的补充留给下一轮。
       const answered = new Set(events.map(e => e.id));
@@ -1096,16 +1119,26 @@ export class Bot {
       const tone=tones.get(user);
       if (!story && !chatRecall && !skipMemory.has(user) && !nameRequests.has(user) && !nicknameChanges.has(user) &&
           !own.some(e => (e.quote && !tone) || e.image)) {
-        const topic = this.relationships.remember(scope, user, said, names, end, !!joke, !together, displays.get(user),tone);
-        if (topic) topics.add(topic);
-        if (!joke && direct && !hostile(tone) && !own.some(e=>e.quote)) {
+        const serving=confirmed.find(s=>s.who===user);
+        const addressed=!own.some(e=>e.beforeCall || e.mention || e.quote || e.poke || e.joining);
+        const notes:{text:string;id:number}[]=[],statements:{line:string;id?:number}[]=[];
+        if (!joke && direct && !servings.length && !hostile(tone) && !own.some(e=>e.quote)) {
           const lines = memoryLines(own.map(e => {
             const alias = names.find(n => e.text.startsWith(n) || e.text.startsWith("@"+n));
             return alias ? e.text.replace(/^@/,"").slice(alias.length).replace(/^[，,、\s]*/, "") : e.text;
           }));
-          lines.forEach((item,i) => persistNote(this.db, scope, user, item,
-            !together && i === lines.length-1 && !own.some(e => correctsTurn(e.text)) ? decision.memory : "", end));
+          lines.forEach(({line:item,index},i) => {
+            const id=own[index].historyId;
+            statements.push({line:item,id});
+            const note=persistNote(this.db, scope, user, item,
+              !together && i === lines.length-1 && !own.some(e => correctsTurn(e.text)) ? decision.memory : "", end);
+            if (note && id) notes.push({text:note,id});
+          });
         }
+        const ids=own.flatMap(e=>e.historyId && stripName(e.text,names) ? [e.historyId] : []);
+        const topic = this.relationships.remember(scope, user, said, names, end, !!joke, !together, displays.get(user),tone,
+          {serving,addressed,thought:relationship?.thought,occasion:relationship?.occasion,ids,notes,statements});
+        if (topic) topics.add(topic);
       } else {
         this.relationships.contact(scope,user,end,displays.get(user));
       }
@@ -1138,9 +1171,12 @@ export class Bot {
         covered: Math.max(0, (digest?.covered ?? 0) - 1),
       });
     }
-    this.life.observe(scope,[...topics],end);
-    if (group && (this.rule(scope)?.diary ?? this.c.diary))
-      this.relationships.snapshot(scope, day(end), [...topics], this.db.mood(scope, end));
+    this.life.observe(scope,[...topics],end,confirmed);
+    if (group && (this.rule(scope)?.diary ?? this.c.diary)) {
+      const s=this.life.status(scope,end);
+      const daily=s.timeline.filter(e=>e.kind!=="三餐").slice(0,5).reverse().map(e=>e.kind==="加餐"?"吃了"+e.title:e.title);
+      this.relationships.snapshot(scope, day(end), [...topics], this.db.mood(scope, end),daily);
+    }
     // 先让第一条能被立即引用。等待期间的任何新消息都让补话失效。
     const second = decision.secondReply;
     if (!canSplit || parts.length>1 || !single || !second || !original || sticker || original !== decision.reply ||
@@ -1273,6 +1309,7 @@ export class Bot {
         scene: "群聊",
         mood: snapshot?.mood ?? (date === day(this.now()) ? this.db.mood(scope, this.now()) : 0),
         topics: snapshot?.topics,
+        daily:snapshot?.daily,
         slang: this.knowledge.diarySlang(scope, this.now()),
         interactionCounts,
       },

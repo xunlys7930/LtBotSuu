@@ -122,3 +122,123 @@
   .companion select {max-width:55%}
   .companion .sheet {padding:15px}
 }
+
+/* 今日生活与单条记忆 */
+#cpVitals {gap:3px}
+#cpVitals button {width:100%;padding:0 4px;min-height:39px;gap:10px;border:0;background:transparent;text-align:left}
+#cpVitals button:hover {background:#ffffffb8}
+#cpVitals .cpMeter {flex:1;min-width:0}
+#cpVitals svg {width:14px;height:14px;color:var(--muted)}
+#cpDay {font-size:13px;color:#92506a}
+#cpEvents {list-style:none;margin:0;padding:0;max-height:330px;overflow:auto;scrollbar-width:thin}
+#cpEvents li {display:grid;grid-template-columns:45px 12px minmax(0,1fr) auto;align-items:baseline;position:relative;
+  gap:8px;min-height:37px;font-size:14px;color:var(--text);line-height:1.65;padding:5px 0}
+#cpEvents time {font-size:12px;color:var(--muted)}
+#cpEvents li::before {content:"";position:absolute;left:57px;top:20px;bottom:-20px;width:1px;background:#f0e0e8}
+#cpEvents li:last-child::before {display:none}
+#cpEvents li::after {content:"";grid-column:2;grid-row:1;border-radius:50%;width:9px;height:9px;
+  align-self:start;margin-top:7px;background:#9680cd;box-shadow:0 0 0 3px #f8f4fe;z-index:1}
+#cpEvents li.meal::after {background:#f19c58;box-shadow:0 0 0 3px #fff4e6}
+#cpEvents li.snack::after {background:#df6480;box-shadow:0 0 0 3px #fff0f4}
+#cpEvents li.morning {display:block}
+#cpEvents li.morning::after {display:none}
+#cpEvents small {color:#a35220;white-space:nowrap}
+#cpEvents button.ghost {color:var(--pink);padding:0 5px 0 0;min-height:26px;max-width:100%;white-space:normal;vertical-align:baseline;overflow-wrap:anywhere}
+.cpGrid:has(.cpPeople:not([hidden])) .cpPeople {grid-row:1/3}
+.cpBlock summary {font-size:13px;color:var(--pink);cursor:pointer;margin-top:8px}
+.cpMemories h5 {font-size:13px;font-weight:600;margin:14px 0 3px;color:#755d73}
+.cpMemory {display:flex;justify-content:space-between;gap:12px;align-items:center;min-height:43px;color:var(--text);font-size:14px;line-height:1.65}
+.cpMemory>div {min-width:0;overflow-wrap:anywhere}
+.cpMemory+.cpMemory {border-top:1px solid #f4edf1}
+.cpMemory time {color:var(--muted);font-size:12px;display:inline-block;margin-right:9px}
+.cpMemory button.ghost {padding:0 8px;color:var(--pink);font-size:13px;min-width:48px}
+#dialog :is(.cpEdit,.cpWhy,.cpTrial) [hidden] {display:none}
+.cpEdit,.cpWhy,.cpTrial {line-height:1.65;font-size:14px;overflow-wrap:anywhere}
+#dialog :is(.cpEdit,.cpWhy,.cpTrial) h2 {font-size:20px;margin:0}
+#dialog :is(.cpEdit,.cpWhy,.cpTrial) p {font-size:13px;line-height:1.75;margin:10px 0;color:var(--muted)}
+#dialog :is(.cpEdit,.cpWhy) .cpBefore {font-size:14px;background:#fff3f5;color:#8f3d55;padding:12px 16px;border-radius:12px}
+#dialog .cpWhy h3 {font-size:16px;margin:17px 0 4px}
+#dialog .cpWhy ul {font-size:13px;padding:0;color:var(--text);list-style:none;line-height:2}
+#dialog .cpWhy time {font-variant-numeric:tabular-nums;color:var(--muted)}
+#dialog :is(.cpEdit,.cpTrial) [role=alert]:empty {display:none}
+#dialog :is(.cpEdit,.cpTrial) :is([role=alert],.cpWarning) {color:#ad2848}
+.cpEdit .modalFoot {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.cpEdit .cpDelete {margin-right:auto;color:#ac3853;padding:0 6px}
+.cpEdit .field {display:grid;gap:7px;font-size:14px;margin-top:14px}
+.cpEdit .field input {width:100%;font-size:15px}
+
+/* 模拟聊天 */
+#dialog:has(.cpTrial) {width:min(94vw,680px);max-height:91dvh;overscroll-behavior:contain}
+#dialog .cpTrial .trialIntro {margin-top:5px}
+.trialSetup,.trialLine>div {display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto;gap:12px;align-items:end}
+.trialSetup {margin:16px 0}
+.cpTrial label {display:grid;gap:4px;font-size:12px;color:var(--muted);min-width:0}
+.cpTrial input,.cpTrial select {min-width:0;width:100%;min-height:38px;padding:7px 10px;font-size:14px;color:var(--ink);border-radius:9px;background-color:white}
+.cpTrial select {padding-right:26px}
+.trialLine {border:0;background:#fbf7fa;padding:13px 16px 10px;border-radius:14px;margin:0 0 10px;min-width:0}
+.trialLine legend {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.trialLine>div {grid-template-columns:1fr 1.1fr 1fr 32px;gap:10px}
+.trialLine .trialRemove {padding:0;width:32px;background:none;color:var(--muted);border:0}
+.trialLine input.trialText {margin-top:9px}
+.trialLine summary {font-size:12px;min-height:27px;cursor:pointer;color:#77556b;padding-top:6px}
+.trialLine input.trialPast {margin:6px 0}
+#trialResult {padding:12px 16px;border-left:3px solid #eb8096;background:#fff4f6;border-radius:4px 12px 12px 4px;margin-top:16px}
+#trialResult:empty {display:none}
+#dialog .cpTrial #trialResult p {margin:3px 0 0;color:var(--text)}
+.trialSummary {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:0 8px}
+.trialSummary span {font-size:12px;white-space:nowrap;color:#994420}
+#trialResult strong,.trialAnswer b {font-size:14px;color:#9e3650}
+.trialAnswer {border-top:1px solid #f1dbe3;padding-top:10px;margin-top:10px}
+#dialog .cpTrial #trialResult .trialAnswer p {font-size:16px;color:var(--ink);white-space:pre-line}
+.trialAnswer small {font-size:12px;color:var(--muted)}
+.trialActions {display:flex;align-items:center;gap:9px;padding-top:15px}
+#dialog .cpTrial .trialActions p {margin:0 auto 0 0;max-width:315px;font-size:12px}
+@media(max-width:760px){
+  #cpVitals {gap:0;padding-top:5px}
+  #cpVitals button {min-height:40px}
+  .cpGrid:has(.cpPeople:not([hidden])) .cpPeople {grid-row:auto}
+  #cpToday {grid-row:1}
+  .cpTop h2 {margin-right:auto}
+}
+@media(max-width:550px){
+  #cpTime {display:none}
+  .cpTop button {padding:0 10px;min-height:40px;font-size:13px;gap:5px}
+  #cpEvents li {font-size:13px;gap:6px;grid-template-columns:41px 10px minmax(0,1fr) auto}
+  #cpEvents li::before {left:51px}
+  #dialog:has(.cpTrial,.cpWhy,.cpEdit) {padding:16px}
+  .trialSetup,.trialLine>div {gap:6px}
+  .trialLine {padding:10px}
+  .trialLine>div {grid-template-columns:minmax(0,1fr) minmax(0,1.12fr) minmax(0,1fr) 26px}
+  .trialLine .trialRemove {width:26px}
+  .cpTrial input,.cpTrial select {min-height:40px;padding:6px;font-size:13px}
+  .cpTrial select {appearance:none;padding-right:14px;background:
+    linear-gradient(45deg,transparent 50%,#82748a 50%) right 9px center/4px 4px no-repeat,
+    linear-gradient(135deg,#82748a 50%,transparent 50%) right 5px center/4px 4px no-repeat,#fff}
+  .trialSetup button,.trialActions button {min-height:40px;padding:0 9px;font-size:13px}
+  .trialActions {flex-wrap:wrap}
+  #dialog .cpTrial .trialActions p {max-width:none;width:100%}
+  .trialActions button {flex:1}
+  .cpEdit .modalFoot button {padding:0 9px;font-size:13px}
+}
+@media(max-width:430px){
+  #cpRefresh {font-size:0;gap:0;width:40px}
+  .cpTop h2 {font-size:18px}
+  .cpTop .cpTag {padding:3px 6px}
+  .trialLine>div {grid-template-columns:minmax(0,.9fr) minmax(0,1.15fr) minmax(0,1fr) 30px}
+  .trialLine .trialRemove {width:30px}
+  .trialSetup {grid-template-columns:minmax(0,1fr) 66px 78px}
+  .trialSetup button {padding:0 4px;gap:3px}
+  #dialog:has(.cpTrial) {padding:12px}
+  #dialog .cpTrial .trialIntro {margin:3px 0}
+  .trialSetup {margin:9px 0}
+  .trialActions {padding-top:10px}
+  #trialResult {padding:10px;margin-top:10px}
+}
+@media(max-width:360px){
+  #cpSim svg {display:none}
+  .trialSetup {grid-template-columns:minmax(0,1fr) 70px 42px}
+  #trialAdd {font-size:0;gap:0}
+  .trialLine {padding:8px}
+  .trialLine>div {gap:4px;grid-template-columns:minmax(0,1fr) 77px 62px 30px}
+  .trialLine label:first-of-type input {padding:4px}
+}

@@ -1,5 +1,6 @@
 import { memberName, memberMatches, mergeNames, avatar, stamp } from "./workspace.js";
 import { profileHTML } from "./companion.js";
+import { editMemory } from "./life.js";
 
 export function mount(root, { api, html:h, icon, friendly, session, fields, viewHistory, toast, dry }, target = {}) {
   const g = session.groups.find(g => g.id === session.id);
@@ -80,6 +81,7 @@ export function mount(root, { api, html:h, icon, friendly, session, fields, view
     list.innerHTML = lastList = markup;
     if (focused) list.querySelector(`[data-person="${focused}"]`)?.focus({preventScroll:true});
   }
+  let displayed;
   async function showProfile(m, reset) {
     const n = ++revision;
     const name = memberName(m);
@@ -112,6 +114,7 @@ export function mount(root, { api, html:h, icon, friendly, session, fields, view
       if (disposed || n !== revision) return;
       if (data.scope !== scope || data.person?.id !== m.id)
         return update('<p class="empty">档案已变动，请刷新名单。</p>');
+      displayed=data;
       update(profileHTML(data,h) + `<div class="profileFoot">
         <button id="forgetMember" class="ghost">${icon("trash")}清除本群记忆</button></div>`);
     } catch (e) {
@@ -226,7 +229,9 @@ export function mount(root, { api, html:h, icon, friendly, session, fields, view
   detail.onclick = async e => {
     const m = current(), b = e.target.closest("button");
     if (!b || !m) return;
-    if (b.id === "backToList") {
+    if (b.dataset.entry && displayed?.person?.id===m.id) {
+      editMemory(displayed,b.dataset.entry,{api,h,icon,friendly,toast,refresh:()=>{if (!disposed) void load();}});
+    } else if (b.id === "backToList") {
       root.classList.remove("viewProfile");
       list.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
     } else if (b.classList.contains("copyId")) {

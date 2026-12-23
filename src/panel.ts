@@ -13,6 +13,7 @@ import { KnowledgeError } from "./knowledge.ts";
 import { research } from "./research.ts";
 import { day } from "./store.ts";
 import { trial } from "./games.ts";
+import { simulate } from "./simulation.ts";
 
 const home = fileURLToPath(new URL("../", import.meta.url));
 const assets = new Map([
@@ -24,6 +25,8 @@ const assets = new Map([
   ["/messages.js", "messages.js"],
   ["/knowledge.js", "knowledge.js"],
   ["/companion.js", "companion.js"],
+  ["/life.js","life.js"],
+  ["/simulate.js","simulate.js"],
   ["/companion.css", "companion.css"],
   ["/games.js", "games.js"],
   ["/games.css", "games.css"],
@@ -69,6 +72,7 @@ export async function panel(
   let openingWeb = false;
   let fetchingHistory = false;
   let researching = false;
+  let simulating = false;
   const waiting = "如果旧机器人还在运行，请在原窗口按 Ctrl+C。保留本面板窗口，然后点击「启动机器人」。";
   function status() {
     const bot = app?.bot;
@@ -260,6 +264,37 @@ export async function panel(
           return json(409,{error:"对局正在更新，请刷新后重试"});
         return json(200,bot.games.panel(scope,now));
       }
+      if (path === "/api/simulate") {
+        const {bot}=app;
+        const paid=input.action==="reply";
+        if (!paid && input.action!=="preview") return json(400,{error:"请选择预览或试回"});
+        if (paid && input.confirm!==true) return json(400,{error:"试回会调用一次模型"});
+        if (simulating) return json(409,{error:"上一轮模拟还在进行中"});
+        simulating=true;
+        try {
+          const trial=await simulate(input.speakers,input.hour,bot.c.aliases,bot.now());
+          if (!trial) return json(400,{error:"请使用一到四位虚构群友，名字不要重复，发言避免隐私信息"});
+          const {context,preview}=trial;
+          if (!paid) return json(200,{preview});
+          const valid=()=>app?.bot===bot && !busy && !bot.stopped && input.version===version && !res.destroyed;
+          if (!valid()) return json(409,{error:"配置已更新，请刷新后重试"});
+          const answer=await bot.model.run("direct",context,undefined,valid);
+          if (!answer) return json(503,{error:"这次没有拿到回复，请检查模型、额度或连接状态"});
+          return json(200,{preview,reply:answer.reply,used:bot.db.count(bot.now()),limit:bot.c.limit});
+        } finally {simulating=false;}
+      }
+      if (path === "/api/memory") {
+        const {bot}=app,{scope,user,token,value}=input;
+        if (typeof scope!=="string" || !/^[gp]:[1-9]\d{0,15}$/.test(scope) || !bot.inbox.allowed(scope) ||
+            typeof user!=="string" || !/^[1-9]\d{0,15}$/.test(user) || (scope[0]==="p" && scope!=="p:"+user))
+          return json(403,{error:"请选择当前会话中的成员"});
+        if (typeof token!=="string" || (value!==null && typeof value!=="string"))
+          return json(400,{error:"请选择一条记忆"});
+        const result=input.dry!==bot.c.dry ? "stale" : bot.correctMemory(scope,user,token,value);
+        if (result==="stale") return json(409,{error:"正在聊天或这条记忆已经变化，请刷新后重试"});
+        if (result==="invalid") return json(400,{error:"请检查日期或内容，避免重复、隐私信息和指令"});
+        return json(200,{ok:true});
+      }
       if (path === "/api/companion") {
         const {bot}=app, {scope}=input;
         if (typeof scope!=="string" || !/^[gp]:[1-9]\d{0,15}$/.test(scope) || !bot.inbox.allowed(scope))
@@ -274,7 +309,7 @@ export async function panel(
         for (const m of people.roster)
           m.name ||= bot.rooms.get(scope)?.threads.get(m.id)?.displayName ?? "";
         return json(200,{
-          scope,now,...people,life:bot.life.status(scope,now),mood:bot.db.mood(scope,now),
+          scope,now,dry:bot.c.dry,...people,life:bot.life.status(scope,now),mood:bot.db.mood(scope,now),
           observing,
           diary:group && (bot.rule(scope)?.diary ?? bot.c.diary),dates,date,
           journal:date ? bot.db.journal(scope,date) : null,

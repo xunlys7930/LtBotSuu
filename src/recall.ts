@@ -82,7 +82,7 @@ export function recallChat(db:Store,bot:string,scope:string,user:string,names:st
     const alias=names.find(n=>row.body.startsWith("@"+n+" "));
     const raw=(alias ? row.body.slice(alias.length+2) : row.body).trim();
     const text=stripName(raw,names);
-    if (text.length<4 || raw.length>180 || unsafe.test(raw.normalize("NFKC")) || small.test(text) ||
+    if (text.length<4 || raw.length>180 || unsafe.test(raw.normalize("NFKC")) || small.test(text) || /生日/.test(text) ||
         noMemory.test(raw) || asksForSilence(raw,names) || correctsTurn(raw) ||
         recallIntent(text) || hostile(attitudeOf(raw,names))) continue;
     if (!self && /我(?:的|叫|家|今天|打算|准备|喜欢|讨厌|想|要)|你(?:的|家|叫)|他(?:的|说)|她(?:的|说)/.test(text)) continue;

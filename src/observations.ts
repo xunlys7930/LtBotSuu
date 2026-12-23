@@ -8,8 +8,12 @@ type Sample = {who:string;ts:number;display:string;tag:string;peer:string};
 const labels: Record<string,string> = {
   美食:"常聊美食", 游戏:"常聊游戏", 组队:"爱约开黑", 追番:"常聊番剧",
   接梗:"爱接梗", 打趣:"爱打趣", 逗酥:"爱逗小酥", 抽卡:"常聊抽卡",
+  安利:"常分享作品",帮腔:"常帮忙解围",起哄:"常一起起哄",
 };
 function tagOf(text:string,scene:string|undefined,toBot:boolean) {
+  if (/安利|推荐(?:你|给|一部|个番)|快去看|这部必看|分享一首/.test(text)) return "安利";
+  if (/别欺负|别为难|我给.{0,5}作证|别逗[她他]|我替.{0,4}说句/.test(text)) return "帮腔";
+  if (/起哄|好耶好耶|再来一[遍个次]|我也想看|围观一下|前排吃瓜/.test(text)) return "起哄";
   if (/开黑|组队|双排|上号|开一把/.test(text)) return "组队";
   if (/整活|玩梗|绷不住|笑不活|这合理吗/.test(text)) return "接梗";
   if (/逗你|损友|嘴硬|皮一下|又菜又爱玩/.test(text) || scene==="斗嘴") return toBot?"逗酥":"打趣";
@@ -82,7 +86,9 @@ export class Observations {
         const from=list.filter(r=>r.peer===id), back=other.filter(r=>r.peer===user);
         if (from.length<2 || back.length<2) continue;
         const both=(tag:string)=>[from,back].every(side=>side.some(r=>r.tag===tag));
-        const kind=both("组队")?"常聊组队":both("打趣")?"常互相打趣":"常互相接话";
+        const kind=both("组队")?"常聊组队":both("打趣")?"常互相打趣":both("安利")?"常互相安利":
+          both("美食")?"常聊好吃的":both("起哄")?"常一起起哄":both("帮腔")?"常互相解围":
+          both("追番")?"常聊番剧":"常互相接话";
         peers.push({id,kind});
       }
       result.set(user,{seen:list[0].ts,display:list.find(r=>r.display)?.display??"",traits,peers});

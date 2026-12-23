@@ -1,3 +1,5 @@
+import { editMemory, memories, timeline, vital } from "./life.js";
+import { openTrial } from "./simulate.js";
 const number = n => Number(n ?? 0).toLocaleString("zh-CN");
 const clock = at => new Date(at).toLocaleTimeString("zh-CN",{hour12:false});
 const shortDate = at => new Date(at).toLocaleString("zh-CN",{
@@ -6,7 +8,7 @@ const shortDate = at => new Date(at).toLocaleString("zh-CN",{
 const kinds = {direct:"直接对话",watch:"主动看群",diary:"日记",owner:"主动私聊",tool:"工具续答",study:"自动学习",research:"联网查询"};
 const emotions = ["开心","兴奋","委屈","害羞","生气","好奇","得意","失落"];
 const metric = (label,value,color="rose") =>
-  `<div class="cpMeter ${color}"><span>${label}</span><progress aria-label="${label}" value="${value??0}" max="100" ${value==null?'aria-valuetext="暂无记录"':""}></progress><b>${value??"—"}</b></div>`;
+  `<span class="cpMeter ${color}"><span>${label}</span><progress aria-label="${label}" value="${value??0}" max="100" ${value==null?'aria-valuetext="暂无记录"':""}></progress><b>${value??"—"}</b></span>`;
 
 export function profileHTML({person:p, roster:members, observing}, h) {
   const summary=[p.familiarity || (p.seen?"群里见过":""),p.count+" 次互动",p.days && "聊过 "+p.days+" 天",p.last && "最近 "+shortDate(p.last)].filter(Boolean);
@@ -16,15 +18,11 @@ export function profileHTML({person:p, roster:members, observing}, h) {
     perks?.optedOut ? "本人已停用爱称。" :
     perks?.nickname ? "闲聊时偶尔叫「"+h(perks.nickname)+"」。" : "平时按名片或昵称称呼。";
   const states=emotions.filter(k=>p.emotions?.[k]>0);
-  const changes=(p.changes??[]).map(({at,reason,emotion,delta})=>{
+  const changes=[...(p.changes??[]),...(p.earlierChanges??[])].map(({at,reason,emotion,delta})=>{
     const cause={得意:"被夸奖",围观:"听到趣事",骚扰:"受到骚扰",辱骂:"受到辱骂",感谢:"收到感谢",不适:"感到不适"}[reason]??reason;
     const effect=delta?"好感 "+(delta>0?"+":"")+delta:"好感不变";
     return `<li><time>${shortDate(at)}</time>　${h(cause)}${emotion && emotion!==cause?" → "+h(emotion):""}　${h(effect)}</li>`;
   });
-  const notes=[
-    ...p.notes,...p.shared.map(n=>"公开偏好 · "+n),
-    ...p.moments.map(m=>m.date+"　"+m.detail),
-  ];
   return `
     <div class="cpBond">${p.stage?`<strong>${h(p.stage)}</strong>`:""}<small>${h(summary.join(" · "))}</small></div>
     <div class="cpScores">${metric("好感",a?.affection)+metric("信任",a?.trust,"mint")+metric("亲密",a?.closeness,"peach")+metric("默契",a?.rapport,"lilac")}</div>
@@ -42,16 +40,12 @@ export function profileHTML({person:p, roster:members, observing}, h) {
     <div class="cpBlock"><h4>对这位朋友的情绪</h4>
       <p>${h(p.feeling || (states.length ? states.join("、") : a?"心情平静":"还没有情绪记录"))}</p>
       <div class="cpEmotions">${emotions.map(k=>`<span class="${states.includes(k)?"warm":""}">${k} <b>${a?(p.emotions[k]??0):"—"}</b></span>`).join("")}</div>
-      ${changes.length?`<p class="cpHint">最近变化</p><ul>${changes.join("")}</ul>`:""}
+      ${changes.length?`<p class="cpHint">最近变化</p><ul>${changes.slice(0,3).join("")}</ul>${changes.length>3?`<details><summary>更早的变化 · ${changes.length-3} 条</summary><ul>${changes.slice(3).join("")}</ul></details>`:""}`:""}
     </div>
-    <div class="cpBlock"><h4>记住的事</h4>
-      ${p.often?`<p>常聊　${h(p.often.join("、"))}</p>`:""}
-      ${p.plan?`<p>今天的打算　${h(p.plan)}</p>`:""}
-      ${notes.length?`<ul>${notes.map(n=>`<li>${h(n)}</li>`).join("")}</ul>`:p.often||p.plan?"":"<p>还没有记下偏好或共同经历。</p>"}
-    </div>`;
+    ${memories(p,h)}`;
 }
 
-export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto}) {
+export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto,toast}) {
   const $ = sel => root.querySelector(sel);
   const alias = fields.ALIASES.split(/[,，]/)[0] || "小酥";
   const {scope}=session;
@@ -61,7 +55,8 @@ export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto}) {
   root.innerHTML=`
     <div class="cpTop"><h2>${h(alias)}动态</h2>${dry?'<span class="cpTag">预览数据</span>':""}
       <small id="cpTime"></small>
-      <button id="cpRefresh">${icon("refresh")}刷新</button>
+      <button id="cpSim" class="primary">${icon("chat")}模拟聊天</button>
+      <button id="cpRefresh" aria-label="刷新动态">${icon("refresh")}刷新</button>
     </div>
     <p role="alert" id="cpError"></p>
     <div id="cpBody" hidden>
@@ -75,12 +70,16 @@ export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto}) {
           <div class="cpHead"><h3>${icon("companion")}关系与记忆</h3></div>
           <div id="cpProfile"></div>
         </section>
-        <section class="sheet" id="cpJournal">
-          <div class="cpHead"><h3>${icon("knowledge")}日记与梦境</h3>
-            <select id="cpDate" aria-label="日记日期"></select></div>
-          <div id="cpPages"></div>
+        <section class="sheet" id="cpToday">
+          <div class="cpHead"><h3>${icon("time")}今天的小事</h3><small id="cpDay"></small></div>
+          <ol id="cpEvents" aria-label="今日生活记录"></ol>
         </section>
         <div class="cpSide">
+          <section class="sheet" id="cpJournal">
+            <div class="cpHead"><h3>${icon("knowledge")}日记与梦境</h3>
+              <select id="cpDate" aria-label="日记日期"></select></div>
+            <div id="cpPages"></div>
+          </section>
           <section class="sheet">
             <div class="cpHead"><h3>${icon("bolt")}今日用量</h3><small>全部会话</small></div>
             <div id="cpUsage"></div>
@@ -104,6 +103,9 @@ export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto}) {
         <p class="cpHint" id="cpWatch"></p>
       </section>
     </div>`;
+  let current;
+  const controls={api,h,icon,friendly,toast,refresh:()=>{if (!disposed && scope) void refresh();}};
+  $("#cpSim").onclick=()=>openTrial(controls,alias);
   if (!scope) {
     $("#cpRefresh").hidden=true;
     $("#cpError").textContent="启用一个群聊或添加私聊白名单后，就能在这里查看动态。";
@@ -134,9 +136,12 @@ export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto}) {
     const moodText=mood>2?"很开心":mood>0?"愉快":mood===0?"平静":mood>=-2?"低落":"闷闷不乐";
     set("#cpNow",`
       <div class="cpCurrent"><strong>${h(s.activity)}</strong><span class="cpTag">${scope.startsWith("g:")?"群":"私聊"}心情 · ${moodText} ${mood>0?"+":""}${mood}</span></div>
-      <p>想吃${h(s.wish)}${s.interest?"，最近在聊"+h(s.interest):""}</p>
+      <p>${s.fullness>=90?"已经吃饱啦":(s.fullness<40?"有点饿，想吃":"想吃")+h(s.wish)}${s.interest?"，最近在聊"+h(s.interest):""}</p>
       <div class="cpGoal ${s.goalMet?"done":""}">${icon(s.goalMet?"check":"smile")}${s.goalMet?"已达成":"今日目标"}　${h(s.goal)}</div>`);
-    set("#cpVitals",metric("精力",s.energy,"mint")+metric("饱腹感",s.fullness,"peach")+metric("无聊度",s.boredom,"lilac"));
+    set("#cpVitals",[["energy","精力","mint"],["fullness","饱腹感","peach"],["boredom","无聊度","lilac"]]
+      .map(([key,name,color])=>`<button data-vital="${key}" aria-label="查看${name}说明，当前 ${s[key]}">${metric(name,s[key],color)}${icon("arrow")}</button>`).join(""));
+    $("#cpDay").textContent=[s.festival,s.feeling].filter(Boolean).join(" · ");
+    set("#cpEvents",timeline(current,h));
   }
   let members=[];
   function list() {
@@ -197,6 +202,7 @@ export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto}) {
     try {
       const d=await api("companion",{scope,date});
       if (disposed || seq!==serial) return;
+      current=d;
       showLife(d);
       profile(d);
       pages(d);
@@ -214,16 +220,24 @@ export function mount(root,{api,html:h,icon,friendly,fields,session,dry,goto}) {
       }
     }
   }
+  $("#cpVitals").onclick=e=>{
+    const key=e.target.closest("[data-vital]")?.dataset.vital;
+    if (key && current) vital(current,key,h,icon);
+  };
+  $("#cpProfile").onclick=e=>{
+    const token=e.target.closest("[data-entry]")?.dataset.entry;
+    if (token) editMemory(current,token,controls);
+  };
   $("#cpSearch").oninput=list;
   $("#cpSort").onchange=list;
-  $("#cpRows").onclick=e=>{
+  $("#cpEvents").onclick=$("#cpRows").onclick=e=>{
     const user=e.target.closest("[data-member]")?.dataset.member;
     if (user) goto("members",{scope,user});
   };
   $("#cpDate").onchange=e=>{date=e.target.value;refresh();};
   $("#cpRefresh").onclick=()=>refresh();
   const timer=setInterval(()=>{
-    if (!loading && !document.hidden && !(CSS.supports("selector(:open)") && root.querySelector("select:open"))) refresh();
+    if (!loading && !document.hidden && !document.querySelector("dialog[open]") && !(CSS.supports("selector(:open)") && root.querySelector("select:open"))) refresh();
   },15000);
   refresh();
   return ()=>{disposed=true;clearInterval(timer);};
