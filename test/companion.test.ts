@@ -24,7 +24,8 @@ test("几种情绪共存、和好、衰减，重复刷同类事件无效，每�
   assert.equal(impression(s,start+min,true),undefined);
   interact(s,"和好",start+2*min,false);
   assert.ok(!impression(s,start+2*min)!.emotions!.includes("委屈"));
-  assert.equal(impression(s,start+18*min)!.emotions,undefined);
+  assert.ok(impression(s,start+18*min)!.emotions?.length);
+  assert.equal(impression(s,start+62*min)!.emotions,undefined);
   for (let i=1;i<=20;i++) interact(s,"被惦记",start+(6*i+1)*min,false);
   assert.equal(s.affection,13);
   for (const [i,k] of ["美食","接梗","追番","撒娇"].entries()) interact(s,k,start+(130+i*6)*min,false);

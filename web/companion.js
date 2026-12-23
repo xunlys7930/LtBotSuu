@@ -141,6 +141,11 @@ export function mount(root,{api,html:h,icon,friendly,groups,fields,selected,dry}
     const summary=[p.familiarity || (p.seen?"群里见过":""),p.count+" 次互动",p.days && "聊过 "+p.days+" 天",p.last && "最近 "+shortDate(p.last)].filter(Boolean);
     const a=p.scores;
     const states=emotions.filter(k=>p.emotions?.[k]>0);
+    const changes=(p.changes??[]).map(({at,reason,emotion,delta})=>{
+      const cause={得意:"被夸奖",围观:"听到趣事",骚扰:"受到骚扰",辱骂:"受到辱骂",感谢:"收到感谢",不适:"感到不适"}[reason]??reason;
+      const effect=delta?"好感 "+(delta>0?"+":"")+delta:"好感不变";
+      return `<li><time>${shortDate(at)}</time>　${h(cause)}${emotion && emotion!==cause?" → "+h(emotion):""}　${h(effect)}</li>`;
+    });
     const notes=[
       ...p.notes,...p.shared.map(n=>"公开偏好 · "+n),
       ...p.moments.map(m=>m.date+"　"+m.detail),
@@ -162,6 +167,7 @@ export function mount(root,{api,html:h,icon,friendly,groups,fields,selected,dry}
       <div class="cpBlock"><h4>对这位朋友的情绪</h4>
         <p>${h(p.feeling || (states.length ? states.join("、") : a?"心情平静":"还没有情绪记录"))}</p>
         <div class="cpEmotions">${emotions.map(k=>`<span class="${states.includes(k)?"warm":""}">${k} <b>${a?(p.emotions[k]??0):"—"}</b></span>`).join("")}</div>
+        ${changes.length?`<p class="cpHint">最近变化</p><ul>${changes.join("")}</ul>`:""}
       </div>
       <div class="cpBlock"><h4>记住的事</h4>
         ${p.often?`<p>常聊　${h(p.often.join("、"))}</p>`:""}

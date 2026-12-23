@@ -301,7 +301,8 @@ export class Games {
     return {line,raw,called,admin,player:{id:e.user,name}};
   }
   async handle(scope:string,a:Action,now:number,
-    designGame:(request:object)=>Promise<Recipe|undefined>,send:(line:string)=>Promise<string|undefined>,valid:()=>boolean) {
+    designGame:(request:object)=>Promise<Recipe|undefined>,send:(line:string)=>Promise<string|undefined>,valid:()=>boolean,
+    played?:(topic:"游戏"|"抽卡")=>void) {
     const s=this.read(scope,now);
     if (!valid()) return;
     if (s.disabled) {
@@ -317,10 +318,11 @@ export class Games {
     s.replyId=sent;
     if (output.log) s.recent=[output.log,...s.recent].slice(0,12);
     this.save(scope,s);
+    if (output.played) played?.(output.played);
     if (a.called && (!s.match || s.match.result || asksForGames(a.line))) return {id:sent,text:output.text};
   }
   private async resolve(s:State,a:Action,now:number,group:boolean,designGame:(request:object)=>Promise<Recipe|undefined>)
-    :Promise<{text:string;log?:string}|undefined> {
+    :Promise<{text:string;log?:string;played?:"游戏"|"抽卡"}|undefined> {
     const {line,player,called}=a;
     const m=s.match, active=m && !m.result;
     const host=m?.host.id===player.id, member=host || m?.opponent?.id===player.id;
@@ -350,7 +352,8 @@ export class Games {
           if (m.waiting || (m.board.turn===0)!==host) return {text:"还没轮到你～\n"+draw(m)};
           const before=m.board.moves.length, text=moveRound(m,n);
           if (before!==m.board.moves.length) m.time=now;
-          return {text,log:m.result?m.game.title+" · "+(m.board.draw?"和棋":marks[m.board.winner!]+" 获胜"):undefined};
+          return {text,played:before!==m.board.moves.length?"游戏":undefined,
+            log:m.result?m.game.title+" · "+(m.board.draw?"和棋":marks[m.board.winner!]+" 获胜"):undefined};
         }
       }
       if (m.game.kind==="投票" && vote.test(line)) {
@@ -362,7 +365,7 @@ export class Games {
         const right=line.replace(/^(?:我猜是?|答案是|猜谜底)/,"")===stripName(m.game.answer,[]);
         m.attempts++;m.time=now;
         if (right || m.attempts>=5) m.result=(right?player.name+" 猜中了！":"机会用完啦～")+"谜底是「"+m.game.answer+"」";
-        return {text:m.result||"没猜对，再想想？\n"+draw(m),log:m.result?m.game.title+(right?" · 猜中":" · 揭晓") : undefined};
+        return {text:m.result||"没猜对，再想想？\n"+draw(m),played:"游戏",log:m.result?m.game.title+(right?" · 猜中":" · 揭晓") : undefined};
       }
       return called?{text:"还有一局在玩哦\n"+draw(m)}:undefined;
     }
@@ -399,7 +402,7 @@ export class Games {
     const row=saved??(repeat?s.library.find(r=>r.game.title===g.title):undefined);
     if (row) row.plays++;
     s.last=g;
-    if (["骰子","抽卡","盲盒"].includes(g.kind)) return {text:g.title+"\n"+instant(g),log:g.title+" · 已开奖"};
+    if (["骰子","抽卡","盲盒"].includes(g.kind)) return {text:g.title+"\n"+instant(g),played:g.kind==="骰子"?"游戏":"抽卡",log:g.title+" · 已开奖"};
     const game:Match={game:g,host:player,time:now,votes:{},attempts:0};
     s.match=game;
     if (g.kind==="井字棋") {

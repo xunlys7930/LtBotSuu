@@ -4,6 +4,7 @@ import { aliases, groupRule } from "./groups.ts";
 import { Store, day } from "./store.ts";
 import { Model, clean, conversationalText, type Reply, type ReadTool } from "./model.ts";
 import { Life } from "./companion.ts";
+import { attitudeOf, hostile, resolveAttitude, type Attitude } from "./attitude.ts";
 import { findJoke, JokeMemory, keyStage, stripName, type KeyStage } from "./jokes.ts";
 import { ChatStyle, memeCue, nextFeeling, sceneOf, serious, type Feeling } from "./chat-style.ts";
 import { decode, type Event, type Send } from "./onebot.ts";
@@ -556,7 +557,8 @@ export class Bot {
       r.participants=new Set([action.player.id]);
       this.track(this.games.handle(scope,action,this.now(),
         async gameWorkshop=>(await this.model.run("direct",{gameWorkshop},undefined,valid))?.game,
-        line=>this.send(scope,[text(line)]),valid).then(result=>{
+        line=>this.send(scope,[text(line)]),valid,
+        topic=>this.relationships.played(scope,action.player.id,this.now(),topic,action.player.name)).then(result=>{
           if (!result || !valid()) return;
           const user=action.player.id,end=this.now(),old=r.threads.get(user);
           const prior=old && old.until>end ? old : undefined;
@@ -727,10 +729,24 @@ export class Bot {
           (!last || now - last.time >= (s.label === last.label ? 600000 : 90000))
         );
       });
-    const reaction = direct && !explaining && !board ? r.reactions.prepare(events, names) : undefined;
     const gameChat=direct && !passive && !joke &&
       (gameTopic.test(query) || (thread?.gameUntil??0)>now);
-    const casual = kind !== "owner" && !explaining && !nameChanges.size && (joke || !serious.test(query));
+    const tones=new Map<string,Attitude>();
+    if (direct && !passive && !explaining && !joke && !nameChanges.size) {
+      for (const user of users) {
+        const own=events.filter(e=>e.user===user && !e.beforeCall);
+        if (!own.length || own.some(e=>e.poke || e.image || e.mention || e.text.includes("[提及他人]") ||
+            (e.quote && quotedText(r.threads.get(user),e.quote,now)===undefined))) continue;
+        const last=own.at(-1)!;
+        if (together && !last.at && !names.some(n=>last.text.startsWith(n))) continue;
+        const tone=attitudeOf(last.text,names);
+        if (!together || hostile(tone)) tones.set(user,tone);
+      }
+    }
+    const boundary=users.flatMap((user,i)=>hostile(tones.get(user))?[{speaker:i+1,kind:tones.get(user)}]:[]);
+    const readAttitude=!!single && tones.get(single)==="普通" && !serious.test(query) && sceneOf(query)!=="共情";
+    const reaction = direct && !boundary.length && !explaining && !board ? r.reactions.prepare(events, names) : undefined;
+    const casual = kind !== "owner" && !boundary.length && !explaining && !nameChanges.size && (joke || !serious.test(query));
     const focused = events.some(e => e.quote) ? undefined : lastTurn;
     const scene = !casual || joke ? undefined
       : together && messages.some(m => sceneOf(m.text) === "共情") ? "共情"
@@ -742,11 +758,11 @@ export class Bot {
     const style = casual ? r.style.prepare(scene, now, together ? undefined : focused,
       together || scene==="和好" ? undefined : thread?.feeling) : undefined;
     const crowded = together || events.some(e => e.crowded) || r.batch.length > 0;
-    const canSplit = !board && !explaining && !!single && !passive && !crowded && (r.lastDouble === undefined || now - r.lastDouble >= 45000);
+    const canSplit = !boundary.length && !board && !explaining && !!single && !passive && !crowded && (r.lastDouble === undefined || now - r.lastDouble >= 45000);
     const local: Reply | undefined = fixed
       ? { reply: fixed, sticker: 0, memory: "", slang: "", mood: 0 }
       : undefined;
-    const knowledge = board || explaining || joke || reaction || !query || (scene === "应声" && focused)
+    const knowledge = boundary.length || board || explaining || joke || reaction || !query || (scene === "应声" && focused)
       ? [] : await this.knowledge.lookup(scope, query, now);
     if (!valid()) return;
     const suggestSlang = group && !joke && !nameChanges.size && this.db.get("quiet") !== "1";
@@ -768,6 +784,8 @@ export class Bot {
       {
         name: names[0],
         lesson:lesson || undefined,
+        readAttitude:readAttitude || undefined,
+        boundary:boundary.length ? boundary : undefined,
         recentAnswer:reference?.context,
         boardChat:board?.info,
         originalProblem:originalImage ? true : undefined,
@@ -809,7 +827,7 @@ export class Bot {
         knowledge: knowledge.length ? knowledge : undefined,
         suggestSlang: suggestSlang || undefined,
         imageFor: image ? imageFor : undefined,
-        stickers: performance || explaining ? [] : available.map((s) => [s.id, s.label]),
+        stickers: boundary.length || performance || explaining ? [] : available.map((s) => [s.id, s.label]),
         chatStyle: style?.hint,
         memeCue: cue,
       },
@@ -820,6 +838,15 @@ export class Bot {
     if (!valid() || (passive && !generated?.reply)) return;
     const decision = performance ? performance.choose(generated) : generated;
     if (!decision) return;
+    if (single && readAttitude) tones.set(single,resolveAttitude(tones.get(single)!,decision.attitude));
+    const offended=[...tones.values()].some(hostile);
+    if (offended) {
+      decision.secondReply=undefined;
+      decision.mood=0;
+      if (boundary.length && !together && !/别|不喜欢|不要|不行|不接受|不舒服|过分|尊重|住口|过界|越界|停|拒绝|不许|不爱听|生气/.test(decision.reply))
+        decision.reply=history.at(-1)?.answer.includes("不喜欢这种玩笑") || history.at(-1)?.answer.includes("不许骂人")
+          ?"我说过了，别再这样。":boundary[0].kind==="骚扰"?"打住，我不喜欢这种玩笑。":"哼，好好说话，不许骂人。";
+    }
     if (board && single && (r.games.length || r.batch.some(e=>e.user===single) ||
         this.games.boardChat(scope,single,this.now())?.version!==board.version)) return;
     const settlement=decision.resign && single && board && canResign
@@ -829,13 +856,13 @@ export class Bot {
       r.playing=true;
       decision.reply+="\n"+settlement.text;
     }
-    if (group && !nameChanges.size && !reaction && !joke && !this.inbox.manual(scope) && this.db.get("quiet") !== "1")
+    if (!offended && group && !nameChanges.size && !reaction && !joke && !this.inbox.manual(scope) && this.db.get("quiet") !== "1")
       for (const msg of messages) this.learning.observe(scope,msg.text,!!knowledge.length);
-    if (suggestSlang) this.learnSlang(scope, events, decision.slang, decision.slangMeaning);
-    const sticker = !explaining && art === this.art ? available.find((s) => s.id === decision.sticker) : undefined;
+    if (suggestSlang && !offended) this.learnSlang(scope, events, decision.slang, decision.slangMeaning);
+    const sticker = !offended && !explaining && art === this.art ? available.find((s) => s.id === decision.sticker) : undefined;
     if ((followUp || passive) && !decision.reply && !sticker) return;
     const original = decision.reply;
-    if (reaction) decision.reply = reaction.choose(decision.reply, !!sticker);
+    if (reaction && !offended) decision.reply = reaction.choose(decision.reply, !!sticker);
     if (!decision.reply && !sticker) {
       if (!direct || followUp) return;
       decision.reply = "嗯嗯？";
@@ -890,7 +917,7 @@ export class Bot {
     }
     for (const [user, name] of nameChanges) this.db.setPreferredName(scope, user, name);
     if (kind === "owner") this.db.set("waiting", 1);
-    if (group && !joke && !nameChanges.size && this.rule(scope)?.quote !== false)
+    if (!offended && group && !joke && !nameChanges.size && this.rule(scope)?.quote !== false)
       r.discussion.remember(events, names, sharedLines, decision.reply, sent, end, this.c.ttl);
     if (!direct && !(kind === "watch" && together)) {
       if (kind==="watch") this.life.observe(scope,scene ? [scene] : [],end);
@@ -909,10 +936,11 @@ export class Bot {
     for (const user of users) {
       const own = events.filter(e => e.user === user);
       const said = own.map(e => e.text).join(" ");
-      if (!nameChanges.has(user) && !own.some(e => e.quote || e.image)) {
-        const topic = this.relationships.remember(scope, user, said, names, end, !!joke, !together, displays.get(user));
+      const tone=tones.get(user);
+      if (!nameChanges.has(user) && !own.some(e => (e.quote && !tone) || e.image)) {
+        const topic = this.relationships.remember(scope, user, said, names, end, !!joke, !together, displays.get(user),tone);
         if (topic) topics.add(topic);
-        if (!joke && direct) for (const e of own) {
+        if (!joke && direct && !hostile(tone) && !own.some(e=>e.quote)) for (const e of own) {
           const alias = names.find(n => e.text.startsWith(n) || e.text.startsWith("@"+n));
           const line = alias ? e.text.replace(/^@/,"").slice(alias.length).replace(/^[，,、\s]*/, "") : e.text;
           persistNote(this.db, scope, user, line,
@@ -941,7 +969,7 @@ export class Bot {
           end+Math.min(180000,this.c.ttl) : undefined,
         displayName: displays.get(user),
         keyStage: keyStage(joke, turn.answer),
-        feeling: single && casual && !together ? nextFeeling(scene, thread?.feeling, end) : undefined,
+        feeling: single && casual && !together && !offended ? nextFeeling(scene, thread?.feeling, end) : undefined,
         quotes: [...(previous?.quotes ?? []), delivered.map(item=>({id:item.id,text:turn.answer}))].slice(-this.c.history),
         history: [...(previous?.history ?? []), turn].slice(-this.c.history),
         summary: digest?.summary,

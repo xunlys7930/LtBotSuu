@@ -42,7 +42,7 @@ export function group(message: unknown[], group_id = 10, user_id = 1111) {
 export function dm(str: string, user_id = 7777) {
   return { post_type: "message", message_type: "private", user_id, message: [say(str)] };
 }
-export const answer = { reply: "又是你", secondReply: "", sticker: 0, memory: "", slang: "", slangMeaning: "", mood: 1 };
+export const answer = { reply: "又是你", secondReply: "", sticker: 0, memory: "", slang: "", slangMeaning: "", mood: 1, attitude:"普通" };
 export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
   let now = new Date(2026, 11, 22, 12).getTime(),
     serial = 1,

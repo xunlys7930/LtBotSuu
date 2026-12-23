@@ -3,6 +3,7 @@ import { sceneOf, serious } from "./chat-style.ts";
 import { stripName } from "./jokes.ts";
 import { fade, impression, interact, type Social } from "./companion.ts";
 import { Observations } from "./observations.ts";
+import { attitudeOf, hostile, type Attitude } from "./attitude.ts";
 
 // 旧版没有 social，首次有效互动再建立，不从旧记录推断亲密度。
 type Moment = { date: string; topic: string; detail: string };
@@ -26,8 +27,14 @@ const activities: [RegExp, string, string][] = [
   [/^(?:我|我刚|我终于|我刚刚)(?:补完|追完|看完)(?:了)?《[\p{L}\p{N}· ]{1,20}》/u, "追番", "说自己追完了"],
 ];
 const sentiments: Record<string,string> = {
+  辱骂:"被骂得有点生气，不想陪笑", 骚扰:"被冒犯了，想让对方停下", 不适:"有点不舒服，想保持距离",
+  感谢:"被认真道谢了，有点开心", 逗乐:"被逗乐了", 冷落:"被冷落了，有点失落",
   斗嘴:"有点委屈，轻轻嘴硬", 得意:"被夸得有点飘", 被拆穿:"心虚又有点害羞",
   撒娇:"亲近放松", 喜讯:"替对方高兴", 围观:"好奇", 美食:"期待", 和好:"已经和好", 被惦记:"被记挂着，偷偷开心",
+};
+const tones:Partial<Record<Attitude,string>>={
+  感谢:"感谢",关心:"被惦记",夸奖:"得意",逗乐:"逗乐",打趣:"斗嘴",道歉:"和好",
+  不适:"不适",辱骂:"辱骂",骚扰:"骚扰",
 };
 const keep = new Set(["追番","抽卡","游戏","斗嘴","美食","接梗","反转","围观","戳戳","日常","喜讯","摸鱼"]);
 const playAt=40, greetAt=60;
@@ -74,7 +81,7 @@ export class Relationships {
   }
   offerGreeting(scope:string,user:string,now:number) {
     const b=this.read(scope,user);
-    if ((b.social?.affection??0)<greetAt || b.greeted===day(now)) return false;
+    if ((b.social?.affection??0)<greetAt || b.greeted===day(now) || impression(b.social,now)?.guarded) return false;
     b.greeted=day(now);
     this.db.set(this.prefix+scope+":"+user,JSON.stringify(b));
     return true;
@@ -88,8 +95,9 @@ export class Relationships {
       const familiar=b.days>=4 && b.meetings>=10 ? "老熟人" :
         b.meetings>=4 || b.days>=2 ? "聊得来" : o ? "群里见过" : undefined;
       const affection=b.social?.affection??0;
-      const play=solo && affection>=playAt ? "聊游戏或抽卡时，偶尔邀请一起猜结果，比如猜错的人学猫叫" : undefined;
-      const alias=solo && affection>=greetAt && !this.db.preferredName(scope,user) ? nickname(o?.traits) : undefined;
+      const relaxed=solo && !impression(b.social,now)?.guarded;
+      const play=relaxed && affection>=playAt ? "聊游戏或抽卡时，偶尔邀请一起猜结果，比如猜错的人学猫叫" : undefined;
+      const alias=relaxed && affection>=greetAt && !this.db.preferredName(scope,user) ? nickname(o?.traits) : undefined;
       if (familiar || play) speakers.push({speaker:i+1,familiar,traits:o?.traits,play,nickname:alias});
       for (const peer of o?.peers??[]) {
         const j=users.indexOf(peer.id);
@@ -121,7 +129,18 @@ export class Relationships {
     if (display) b.display=display;
     this.db.set(this.prefix+scope+":"+user,JSON.stringify(b));
   }
-  remember(scope: string, user: string, text: string, names: string[], now: number, playful = false, personal=true, display?:string) {
+  played(scope:string,user:string,now:number,topic:"游戏"|"抽卡",display?:string) {
+    const b=this.read(scope,user);
+    if (!b.last || day(b.last)!==day(now)) b.days++;
+    b.meetings++;
+    b.last=now;
+    const key="met:"+scope+":"+user;
+    this.db.set(key,Number(this.db.get(key))+1);
+    if (display) b.display=display;
+    b.social=interact(b.social,topic,now,false);
+    this.db.set(this.prefix+scope+":"+user,JSON.stringify(b));
+  }
+  remember(scope: string, user: string, text: string, names: string[], now: number, playful = false, personal=true, display?:string, attitude?:Attitude) {
     const record = this.read(scope, user);
     if (display) record.display=display;
     const date = day(now);
@@ -137,13 +156,16 @@ export class Relationships {
       record.plan={date,topic:line.includes("打音游") ? "游戏":"抽卡",
         detail:line.includes("打音游") ? "打算玩音游":"打算抽卡"};
     }
-    const topic = playful ? "接梗" : event ? event[1] : unsafe.test(line) ? undefined : sceneOf(line);
+    const tone=attitude ?? (personal && !playful ? attitudeOf(text,names) : undefined);
+    const inferred=event ? event[1] : unsafe.test(line) ? undefined : sceneOf(line);
+    const topic=playful ? "接梗" : (tone && tones[tone]) ??
+      (inferred==="和好" && /还生气|还在生气|原谅我了吗/.test(line) ? "应声" : inferred);
     const calm = topic==="共情" || serious.test(line) || /别闹|正经|认真|不想聊/.test(line);
     const rejection = /^(?:我再也)?不理你了[啦呀]?$/.test(line);
     // 集体讨论中的赞美或拌嘴可能是说给另一个群友的，不能当成对小酥的态度。
     const personalTone = topic && ["得意","被惦记","被拆穿","撒娇","和好","斗嘴"].includes(topic);
     const canGrow = playful || (!unsafe.test(line) && !/好感|亲密度|信任度|默契度|加分|改分/.test(line));
-    if (calm || (canGrow && (personal || !personalTone))) {
+    if (tone!=="无关" && (calm || hostile(tone) || (canGrow && (personal || !personalTone)))) {
       record.social=interact(record.social,rejection ? "冷落" : topic,now,calm && !playful);
     }
     if (event) {
@@ -157,7 +179,7 @@ export class Relationships {
       if (record.recent.length > 24) record.recent.shift();
     }
     if (calm) delete record.feeling;
-    else if (personal && topic && sentiments[topic]) record.feeling = { label:sentiments[topic], at:now };
+    else if (tone!=="无关" && (personal || hostile(tone)) && topic && sentiments[topic]) record.feeling = { label:sentiments[topic], at:now };
     this.db.set(this.prefix + scope + ":" + user, JSON.stringify(record));
     return topic && keep.has(topic) ? topic : undefined;
   }
@@ -245,6 +267,7 @@ export class Relationships {
       often:about?.often,plan:about?.plan,feeling:about?.feeling,moments:b.moments,notes,
       scores:social ? {affection:social.affection,trust:social.trust,closeness:social.closeness,rapport:social.rapport} : null,
       emotions:social ? fade(social,now) : null,
+      changes:social?.recent??[],
       shared:this.db.notes("public",id),
     }};
   }
