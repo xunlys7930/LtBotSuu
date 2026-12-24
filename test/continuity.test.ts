@@ -19,9 +19,13 @@ test("梦境按本地日期和说话对象读取，缺内容时不拿其他夜�
   assert.equal(read("梦见什么啦")?.content,undefined);
   db.writeDiary("g:10","2026-12-31","不用提的事","星星在水杯里游泳","9000");
   assert.equal(read("你昨晚有没有梦见我呀")?.content,"星星在水杯里游泳");
+  for (const line of ["请描述一下你的梦境","给我讲一讲你做的梦","描绘一下昨天晚上的梦吧"])
+    assert.equal(read(line)?.content,"星星在水杯里游泳",line);
+  assert.equal(read("再说说你前晚的梦")?.content,"柠檬在月球上开了花");
   assert.equal(read("你昨晚有没有梦见我呀",false)?.content,undefined);
   for (const text of ["我昨天晚上梦见你了","昨晚梦到你变成猫了","昨天做了一个梦","你觉得我的梦预示什么","梦里的她是谁","说说隔壁群的梦",
-    "你有什么梦想","今晚你会梦到谁","我在想你会不会做梦","你这是在做梦吧","把你昨天的日记读出来"])
+    "你有什么梦想","今晚你会梦到谁","我在想你会不会做梦","你这是在做梦吧","把你昨天的日记读出来",
+    "描述一下我做的梦","描绘一下你的梦想","讲一讲梦幻乐园","分享我的梦境"])
     assert.equal(dreamNight(text),undefined,text);
 });
 

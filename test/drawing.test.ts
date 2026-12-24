@@ -2,7 +2,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import sharp from "sharp";
-import { artLine, drawingPlan, imagePrompt, stickerRequest, wantsDrawing } from "../src/drawing.ts";
+import { artLine, drawingPlan, drawingSubject, imagePrompt, stickerRequest, wantsDrawing } from "../src/drawing.ts";
 import { groupRule, parseRules } from "../src/groups.ts";
 import { Store } from "../src/store.ts";
 import { at, dm, fake, group, reply, say, settings, temp, until } from "./fake.ts";
@@ -16,8 +16,8 @@ const text = (f: Awaited<ReturnType<typeof fake>>) =>
   f.sent.at(-1)?.params.message.find((x: any) => x.type === "text")?.data.text ?? "";
 const jpeg = async () => (await sharp({ create: { width: 90, height: 70, channels: 3, background: "#caf" } })
   .png().toBuffer()).toString("base64");
-async function painter(t: TestContext) {
-  const f = await fake(t, { imageLimit: 10 });
+async function painter(t: TestContext, diary = false) {
+  const f = await fake(t, { imageLimit: 10, diary });
   f.image.plan = plan;
   f.image.response = { data: [{ b64_json: await jpeg() }], usage: { input_tokens: 21, output_tokens: 200 } };
   return f;
@@ -40,6 +40,88 @@ test("明确约画、开放题材、媒材和排除项能识别，能力、进�
   for (const bad of [{ draw: false }, { scene: "账号 1234567" }, { scene: "" }, { format: "giant" }])
     assert.equal(drawingPlan({ ...plan, ...bad }), undefined);
   assert.doesNotMatch(imagePrompt({ ...plan, format: "landscape" }), /方形近景/);
+});
+
+test("约画能区分指代旧画面、角色梦境和另起题材", () => {
+  for (const q of ["尝试用水彩画出来", "试着把它画出来", "把刚才那个画出来", "那请画一下你刚才说的场景", "你能画出来吗？",
+    "试试看画出来，做成表情包", "画出来给我看看"]) {
+    assert.ok(wantsDrawing(q), q);
+    assert.equal(drawingSubject(q), "recent", q);
+  }
+  for (const q of ["画一只新年小狗", "把草地上的帐篷画出来", "画一幅你的梦想", "画我的梦，书桌长出蘑菇", "把我昨晚做的梦画出来"])
+    assert.equal(drawingSubject(q), undefined, q);
+  for (const q of ["给大家描绘一下你做的梦", "尝试教我怎么画出来", "别把它画出来", "你刚才画完了吗"])
+    assert.equal(wantsDrawing(q), false, q);
+  assert.equal(drawingSubject("帮我把你昨夜的梦画出来"), "昨晚");
+  assert.equal(drawingSubject("用彩铅画你前天晚上做的梦"), "前晚");
+});
+
+test("讲梦先回本群梦境，本人接着约画才出图，画稿不用聊天润色或日记正文", async t => {
+  const f = await painter(t, true);
+  const scene = "一只河狸在云朵上放风筝";
+  f.bot.db.writeDiary("g:10", "2026-12-21", "日记里的纪念品", scene, f.c.bot);
+  f.bot.db.writeDiary("g:20", "2026-12-21", "另一份记录", "山坡上的木屋", f.c.bot);
+  f.sim.output.reply = "我梦见河狸跑到云彩上放风筝，尾巴都打结啦";
+  f.push(ask("描绘一下你昨夜的梦吧")); await f.idle();
+  assert.deepEqual(f.requests[0].context.dream, { night: "昨晚", content: scene });
+  assert.equal(f.imageRequests.length, 0);
+  f.advance(23000);
+  f.push(group([say("尝试把它画出来吧")])); await f.idle();
+  assert.deepEqual(f.requests.at(-1).context, { drawingRequest: "尝试把它画出来吧", drawingReference: scene });
+  assert.equal(f.imageRequests.length, 1);
+  assert.ok(f.sent.at(-1).params.message.some((p: any) => p.type === "image"));
+  f.advance(5000);
+  f.push(ask("把你昨晚的梦画出来", 2222)); await f.idle();
+  assert.equal(f.requests.at(-1).context.drawingReference, scene);
+  assert.equal(f.imageRequests.length, 2);
+  assert.doesNotMatch(JSON.stringify(f.imageRequests), /日记里的纪念品|山坡上的木屋|尾巴都打结/);
+  f.advance(5000);
+  f.push(ask("用铅笔画一下你前晚的梦")); await f.idle();
+  assert.match(text(f), /记不清/);
+  assert.equal(f.imageRequests.length, 2);
+});
+
+test("只取同一人同一会话的上一幕，引用须匹配，跨人、跨群和过期不猜图", async t => {
+  const f = await painter(t);
+  f.sim.output.reply = "一条红围巾挂在路灯上";
+  f.push(ask("讲一个冬天的小场景")); await f.idle();
+  f.advance(5000);
+  f.push(ask("把它画出来", 2222)); await f.idle();
+  f.push(ask("把它画出来", 1111, 20)); await f.idle();
+  assert.equal(f.imageRequests.length, 0);
+  f.advance(5000);
+  f.push(group([say("用水彩画出来")])); await f.idle();
+  assert.deepEqual(f.requests.at(-1).context, { drawingRequest: "用水彩画出来", drawingReference: "一条红围巾挂在路灯上" });
+  f.advance(5000);
+  f.sim.output.reply = "海边堆了一座沙堡";
+  f.push(ask("再讲一个夏天的场景")); await f.idle();
+  f.advance(5000);
+  f.push(group([at, reply(9999), say("把它画出来")])); await f.idle();
+  assert.equal(f.imageRequests.length, 1);
+  f.advance(5000);
+  f.push(group([reply(1001), say("把它画出来")])); await f.idle();
+  assert.equal(f.requests.at(-1).context.drawingReference, "一条红围巾挂在路灯上");
+  assert.equal(f.imageRequests.length, 2);
+  f.advance(5000);
+  f.push(ask("换个场景")); await f.idle();
+  f.advance(121000);
+  f.push(ask("试着画出来")); await f.idle();
+  assert.equal(f.imageRequests.length, 2);
+  assert.match(text(f), /哪一幕/);
+});
+
+test("关闭日记时不能用群里的梦作画，敏感回复也不进绘图提示", async t => {
+  const f = await painter(t);
+  f.bot.db.writeDiary("g:10", "2026-12-21", "普通日记", "雨伞在天上飞", f.c.bot);
+  f.push(ask("画一张你昨晚的梦")); await f.idle();
+  assert.match(text(f), /记不清/);
+  f.advance(5000);
+  f.sim.output.reply = "画面里挂着门牌 123456";
+  f.push(ask("说说那条街长什么样子")); await f.idle();
+  f.advance(5000);
+  f.push(ask("把它画出来")); await f.idle();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.imageRequests.length, 0);
 });
 
 test("同一密钥先优化再出图，隔离个人资料，按确认的 QQ 消息号收藏并立即复用", async t => {

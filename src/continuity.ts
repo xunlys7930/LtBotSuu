@@ -6,22 +6,28 @@ type Turn={question:string;answer:string};
 // 输入已去掉称呼和标点。“我梦到你”和“你梦到我”指向不同的人。
 export function dreamNight(line:string) {
   if (line.length>88 || !line.includes("梦") ||
-      /解梦|怎么解|什么意|做梦的感觉|假如|如果|要是|扮演|复述|读出|日记|私聊|群|他|她|今晚|明晚|上周|以前|上次|上回|午睡|白日梦|梦想|梦游|做梦吧|做梦呢你|提及他人|[“”「」<>"]/.test(line)) return;
-  const q=line.replace(/前天晚上?|前晚|昨晚上?|昨夜|昨天(?:晚上|夜里)?|夜里|睡觉时/g,"")
-    .replace(/告诉我|跟我说|给我讲|^(?:早安|早上好|睡得好不好|睡得好吗)[呀啊啦]?/g,"");
+      /解梦|怎么解|什么意|做梦的感觉|假如|如果|要是|扮演|复述|读出|日记|私聊|群|他|她|今晚|明晚|上周|以前|上次|上回|午睡|白日梦|梦想|梦幻|梦游|做梦吧|做梦呢你|提及他人|[“”「」<>"]/.test(line)) return;
+  const night=/前晚|前天晚/.test(line) ? "前晚":"昨晚";
+  const topic=line.replace(/前天晚上?|前晚|昨晚上?|昨夜|昨天(?:晚上|夜里)?|夜里|睡觉时/g,"");
+  // 要求讲述梦境也算问梦，但不把对方自己的梦当成角色经历。
+  if (/^(?:请|麻烦|可以|能不能|你|帮我|给我|跟我|我想听|再|那)*(?:描绘|描述|分享|回忆|讲一?讲|说一?说|聊一?聊|讲述|讲|说)(?:一下|下)?(?:你(?:自己)?(?:做过?|梦见|梦到)?的?|的)?(?:那[个场]|一[个场])?梦(?:境)?[吧呀啊呗吗嘛呢]*$/.test(topic)) return night;
+  const q=topic.replace(/告诉我|跟我说|给我讲|^(?:早安|早上好|睡得好不好|睡得好吗)[呀啊啦]?/g,"");
   // 省略主语时也得有明确问意。“梦见你了”是在分享自己的事。
   if (!/什么|怎样|啥|哪|谁|吗|嘛|有没有|有没|没[呢呀啊]?$|还记得|记不记得|说说|讲讲/.test(q)) return;
   const before=q.slice(0,q.indexOf("梦"));
   if (/我|觉得|听过|最喜欢|最讨厌|会不会|经常|知道|解释/.test(before)) return;
   if (!/(?:你|^)(?:还记得|记不记得|有没有|有没|是不是|有|又|都|的|做|没|了|过|一个|个|什么|啥|怎样|说说|讲讲){0,7}(?:好|美|噩|怪|[\p{Script=Han}]{1,5}的)?$/u.test(before)) return;
-  return /前晚|前天晚/.test(line) ? "前晚":"昨晚";
+  return night;
+}
+
+export function dreamContent(db:Store,bot:string,scope:string,now:number,night:"昨晚"|"前晚",enabled:boolean) {
+  return enabled ? db.dreamFor(bot,scope,calendarDay(now,night==="昨晚"?-1:-2)) : undefined;
 }
 
 export function dreamCue(db:Store,bot:string,scope:string,now:number,line:string,enabled:boolean) {
   const night=dreamNight(line);
   if (!night) return;
-  const date=calendarDay(now,night==="昨晚"?-1:-2);
-  return {night,content:enabled ? db.dreamFor(bot,scope,date) : undefined};
+  return {night,content:dreamContent(db,bot,scope,now,night,enabled)};
 }
 
 // 只接同一人仍有效的对话。省略了主题的追问不能越过一次换题。

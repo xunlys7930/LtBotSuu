@@ -4,14 +4,14 @@ import { aliases, groupRule } from "./groups.ts";
 import { Store, day } from "./store.ts";
 import { Model, clean, conversationalText, type Reply, type ReadTool } from "./model.ts";
 import { Life } from "./companion.ts";
-import { choiceCue, dreamCue, echoRequest, playfulEcho } from "./continuity.ts";
+import { choiceCue, dreamContent, dreamCue, echoRequest, playfulEcho } from "./continuity.ts";
 import { offersFor, servingHints } from "./meals.ts";
 import { attitudeOf, hostile, resolveAttitude, type Attitude } from "./attitude.ts";
 import { findJoke, JokeMemory, keyStage, stripName, type KeyStage } from "./jokes.ts";
 import { ChatStyle, memeCue, nextFeeling, sceneOf, serious, toneQuote, type Feeling } from "./chat-style.ts";
 import { decode, type Event, type Send } from "./onebot.ts";
 import { stickerDir, stickers, conversationImages, type Segment } from "./media.ts";
-import { artLine, drawingProgress, generateImage, sensitiveArt, stickerRequest, stopDrawing, wantsDrawing } from "./drawing.ts";
+import { artLine, drawingProgress, drawingSubject, generateImage, sensitiveArt, stickerRequest, stopDrawing, wantsDrawing } from "./drawing.ts";
 import { Inbox } from "./inbox.ts";
 import { recallChat, recallIntent } from "./recall.ts";
 import { Reactions } from "./reactions.ts";
@@ -35,7 +35,7 @@ type Thread = {
   displayName?: string;
   keyStage?: KeyStage;
   feeling?: Feeling;
-  quotes: { id: string; text: string }[][];
+  quotes: { id: string; text: string; scene?: string }[][];
   history: Turn[];
   summary?: string;
   // 原文窗口开头已有多少轮并入了摘要。每批最多五轮，避免逐轮重写。
@@ -143,12 +143,16 @@ function text(value: string): Segment {
   return { type: "text", data: { text: clean(value, Infinity) } };
 }
 
-function quotedText(thread: Thread | undefined, id: string, now: number) {
+function quotedReply(thread: Thread | undefined, id: string, now: number) {
   if (!id || !thread || thread.until <= now) return;
   for (const parts of thread.quotes) {
     const match = parts.find((part) => part.id === id);
-    if (match) return match.text;
+    if (match) return match;
   }
+}
+
+function quotedText(thread: Thread | undefined, id: string, now: number) {
+  return quotedReply(thread, id, now)?.text;
 }
 
 function currentStory(thread:Thread|undefined,now:number,ttl:number) {
@@ -436,7 +440,7 @@ export class Bot {
     if (!direct && (e.poke || e.at || named || reply)) return;
     // 不把主动看群、旁人插话或无关续聊变成付费动作。
     const followingArt = e.followUp && thread && now - (thread.until - c.ttl) < 120000 &&
-      (/画画|画图|生图|手绘|会画/.test(thread.history.at(-1)?.question ?? "") ||
+      (drawingSubject(artText) || /画画|画图|生图|手绘|会画/.test(thread.history.at(-1)?.question ?? "") ||
         (stickerRequest(artText) !== undefined && this.inbox.drawing(e.scope, "", e.user)));
     e.artCall = !!(direct && !e.poke && !e.mention && !e.text.includes("[提及他人]") &&
       (!group || (e.at && rule?.at !== false) || (named && rule?.named !== false) ||
@@ -679,6 +683,20 @@ export class Bot {
       return respond("这会儿没有可用的画画额度啦");
     if (sensitiveArt.test(request.normalize("NFKC"))) return respond("换个不带隐私和链接的题材吧");
     if (request.length > 1200) return respond("这张想放的东西太多了，挑最想画的几处告诉我吧");
+    const subject = drawingSubject(request);
+    let drawingReference: string | undefined;
+    if (subject && subject !== "recent") {
+      drawingReference = dreamContent(this.db, c.bot, scope, this.now(), subject, remember && group && (rule?.diary ?? c.diary));
+      if (!drawingReference) return respond("那晚的梦记不清啦，给我说个画面好不好？");
+    } else if (subject && !pictures.length) {
+      // 只找本人在当前会话收到的回复。明确引用找不到时，不能拿最近的话顶替。
+      const thread = r.threads.get(user), now = this.now();
+      if (rule?.quote !== false && thread && thread.until > now)
+        drawingReference = quote ? quotedReply(thread, quote, now)?.scene :
+          now - (thread.until - c.ttl) < 120000 ? thread.quotes.at(-1)?.[0]?.scene : undefined;
+      if (!drawingReference || sensitiveArt.test(drawingReference.normalize("NFKC")))
+        return respond("你想画哪一幕呀？引用我刚才说的那句，或者告诉我画面吧");
+    }
     const job = r.painting = { user, controller: new AbortController() };
     const active = () => !this.stopped && !job.controller.signal.aborted && r.painting === job &&
       !this.inbox.manual(scope) && !this.paused() && this.now() < c.stop;
@@ -690,7 +708,7 @@ export class Bot {
       if (!current()) return;
       if (pictures.length && images.length !== pictures.length)
         return await respond("参考图没看全，发一两张能看清的图，或者用文字告诉我想画什么吧");
-      const result = await this.model.run("direct", { drawingRequest: request }, images, current);
+      const result = await this.model.run("direct", { drawingRequest: request, drawingReference }, images, current);
       if (!current()) return;
       const plan = result?.drawing;
       if (!plan) return await respond(result?.reply || "没想好这张怎么下笔，换个说法试试？");
@@ -1314,6 +1332,9 @@ export class Bot {
           .join(" "),
         answer: decision.reply || sticker?.label || "",
       };
+      // 约画只沿用确认送达的单人闲聊。梦境取当晚原文，避免把临场发挥当成梦的内容。
+      const drawable = ordinary && !offended && !echoGame && !tool && !knowledge.length && delivered.length===parts.length
+        ? (dream ? dream.content : decision.reply) : undefined;
       r.threads.set(user, {
         story: story==="member" && !storyBlock ? {host:"member"} : round?.story,
         until: end + this.c.ttl,
@@ -1322,7 +1343,7 @@ export class Bot {
         displayName: displays.get(user),
         keyStage: keyStage(joke, turn.answer),
         feeling: single && casual && !together && !offended ? nextFeeling(scene, thread?.feeling, end) : undefined,
-        quotes: [...(previous?.quotes ?? []), delivered.map(item=>({id:item.id,text:turn.answer}))].slice(-this.c.history),
+        quotes: [...(previous?.quotes ?? []), delivered.map(item=>({id:item.id,text:turn.answer,scene:drawable}))].slice(-this.c.history),
         history: [...(previous?.history ?? []), turn].slice(-this.c.history),
         summary: digest?.summary,
         covered: Math.max(0, (digest?.covered ?? 0) - 1),
