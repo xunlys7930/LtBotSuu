@@ -15,10 +15,26 @@ const polite = /^(?:可以不可以|可不可以|能不能|给我来|给大家|�
 export const stopDrawing = /^(?:算了[，, ]*)?(?:先)?(?:别画了?|不画了|不用画了?|不要画了?|取消(?:画画|画图|生图|绘画)|停笔|停止(?:画画|画图|生图|绘画))[吧啦啊哦呀了！!。~～\s]*$/;
 export const drawingProgress = /^(?:你|那张|我的|这张|刚才的?|图|画)*(?:画好|画完|画到哪|画得怎么样|画的怎么样|出图|好(?:了|没))(?:没有|没|吗|嘛|呢|呀|啊|了|[?？~～\s])*$/;
 
+// 区分“画中人是谁”和“画中秋的月亮”，避免把询问成图送进约画流程。
+const insideArt = /[画图](?:[里中上](?:面|有|的|是|那|这|为|怎么|都)|中人|[左右][上下]角.{0,12}(?:谁|什么|啥|怎么))/;
+export function artworkQuestion(text: string, continuing = false) {
+  const q = text.normalize("NFKC").replace(/[\s,。.!?~]/g, "");
+  if (!q || /教程|提示词|多少钱|怎么收费|帮我画|给我画|重画|重新画|再画|改画|[我他她]画的|别人画的|照片|截图/.test(q)) return false;
+  if (insideArt.test(q) || /(?:画(?:了|[的得]是?|出来的|着)|刚才?在画)(?:些|点|个|一[张幅只个])?(?:什么|啥|谁|哪)/.test(q)) return true;
+  const work = /[这那](?:幅|张[图画]|图|画)|你画的|刚才画|刚画|你的画|作品|手绘|画面/;
+  if (work.test(q) && /讲|说说|聊聊|介绍|解读|描述|解释|解说|欣赏|点评|细节|彩蛋|故事|为什么|怎么|为啥|谁|什么|啥|哪里|寓意|配色|存了/.test(q)) return true;
+  // 紧接着看画时才接省略主语的局部追问。“说说今天吃了什么”等新话题不带图。
+  if (!continuing) return false;
+  return /[左右][上下边侧]|角落|背景里|中间的|前景|彩蛋|画面|笔触|色调|配色|构图|线条|画风|怎么画的|用什么.{0,5}画的/.test(q) ||
+    /(?:它|那[只个]|这[只个]).{0,10}(?:谁|为啥|为什么|什么|啥|戴着|拿着)|(?:为啥|为什么).{0,5}(?:它|这么画|画成)/.test(q) ||
+    /^(?:再|继续)?(?:讲讲|说说|仔细说说?|还有|还有什么|还有啥|这张|那张)[呢呀吧吗嘛呗啊]?$/.test(q);
+}
+
 export function wantsDrawing(line: string) {
   const s = line.replaceAll("[图片或表情包]", "").trim();
   if (!s || stopDrawing.test(s)) return false;
   const body = s.replace(polite, "");
+  if (body.startsWith("画") && insideArt.exec(body)?.index === 0) return false;
   const verb = request.exec(body);
   const prefix = verb && body.slice(0, verb.index);
   const namedArt = /^(?:一张|一幅|个).{0,40}(?:插画|水彩|手绘|素描|速写|涂鸦|表情包)/.test(body);

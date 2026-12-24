@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
-import { artLine, drawingPlan, drawingPrivacy, drawingSubject, imagePrompt, stickerRequest, wantsDrawing } from "../src/drawing.ts";
+import { artLine, artworkQuestion, drawingPlan, drawingPrivacy, drawingSubject, imagePrompt, stickerRequest, wantsDrawing } from "../src/drawing.ts";
 import { stickers } from "../src/media.ts";
 import { groupRule, parseRules } from "../src/groups.ts";
 import { Store } from "../src/store.ts";
@@ -455,6 +455,131 @@ test("图片失败计额度、不重试、不发坏图，不阻断普通聊天",
   assert.equal(f.imageRequests.length, 3);
   f.advance(2000); f.push(ask("最近过得怎么样")); await f.idle();
   assert.equal(text(f), f.sim.output.reply);
+});
+
+test("询问画中人和局部无需再次约画，省略主语要紧接成图，换话题不回看", () => {
+  for (const q of ["画中人是谁", "画右下角的小东西是啥", "你刚才在画什么", "解说一下这张画", "这图讲的是什么故事"]) {
+    assert.equal(wantsDrawing(q), false, q);
+    assert.equal(artworkQuestion(q), true, q);
+  }
+  for (const q of ["为什么给它戴围巾", "左上角那一小块呢", "还有什么呀", "说说吧"]) {
+    assert.equal(artworkQuestion(q), false, q);
+    assert.equal(artworkQuestion(q, true), true, q);
+  }
+  for (const q of ["说说你今天吃了什么", "这张照片是谁的", "这张卡怎么用", "我画的画面怎么样", "帮我画一幅画"])
+    assert.equal(artworkQuestion(q, true), false, q);
+  for (const q of ["画中秋的月亮", "画中国山水", "画上次说的花"]) assert.equal(wantsDrawing(q), true, q);
+});
+
+test("画画期间第一次接话不需要已有历史，开场白可引用，旁人看不到构思", async t => {
+  const f = await painter(t);
+  const room = f.bot.getRoom("g:10");
+  f.image.wait = 5800;
+  f.push(ask("画一只猫抱着梨")); await until(() => f.imageRequests.length === 1);
+  assert.equal(room.threads.size, 0);
+  f.advance(1000); f.push(group([say("我猜它是怕梨被抢走吧")]));
+  await until(() => f.sent.length === 1);
+  const first = f.requests[1].context;
+  assert.equal(first.followUp, true);
+  assert.deepEqual(first.history, []);
+  assert.deepEqual(first.drawingNow, { label: plan.label, idea: plan.scene });
+  assert.equal(first.artwork, undefined);
+  f.advance(1000); f.push(ask("你忙什么呢", 2222));
+  await until(() => f.sent.length === 2);
+  assert.equal(f.requests[2].context.drawingNow, undefined);
+  await new Promise(resolve => setTimeout(resolve, 3500));
+  await until(() => !!room.painting?.sketch?.opening);
+  assert.equal(text(f), plan.opening);
+  f.advance(3000); f.push(group([reply(1003), say("那就让它卷起来呀")]));
+  await f.idle();
+  const chat = f.requests.at(-1).context;
+  assert.equal(chat.drawingNow.said, plan.opening);
+  assert.equal(chat.messages[0].replyTo, plan.opening);
+  assert.equal(f.imageRequests.length, 1);
+  assert.equal(room.painting, undefined);
+  assert.equal(text(f), plan.reply);
+});
+
+test("同一个人接话中途出图，先发接话再送画，保留两轮", async t => {
+  const f = await painter(t);
+  f.image.wait = 450;
+  f.push(ask("画只橘猫")); await until(() => f.imageRequests.length === 1);
+  f.sim.wait = 700;
+  f.sim.output.reply = "我要给它藏颗梨";
+  f.advance(1000); f.push(group([say("有点贪心呀")]));
+  await f.idle();
+  const room = f.bot.getRoom("g:10"), thread = room.threads.get("1111")!;
+  assert.equal(f.sent[0].params.message.at(-1).data.text, f.sim.output.reply);
+  assert.equal(f.sent[1].params.message.at(-1).type, "image");
+  assert.deepEqual(thread.history.map(x => x.question), ["有点贪心呀", "画只橘猫"]);
+  assert.equal(thread.artwork, f.bot.inbox.drawing("g:10","1002")!.id);
+});
+
+test("问作品时看实际送达的画，继续聊局部仍有图，换话题不带图也不重新生图", async t => {
+  const f = await painter(t);
+  f.push(ask("画只橘猫")); await f.idle();
+  const entry = f.bot.inbox.drawing("g:10","1001")!;
+  assert.ok(entry.file);
+  const expected = await f.bot.inbox.drawingThumbnail("g:10", entry.id);
+  assert.match(expected!, /^data:image\/jpeg;base64,/);
+  assert.equal(await f.bot.inbox.drawingThumbnail("g:20", entry.id), undefined);
+  for (const q of ["说说你画了什么呀", "右下角那个是啥", "画里的猫在干嘛"]) {
+    f.advance(5000); f.push(group([say(q)])); await f.idle();
+    const {context, data} = f.requests.at(-1);
+    assert.deepEqual(context.artwork, { label: plan.label, visible: true, archived: true });
+    assert.equal(context.drawingNow, undefined);
+    assert.equal(context.imageFor, undefined);
+    assert.equal(data.input[0].content[1].image_url, expected);
+    assert.ok(!JSON.stringify(context).includes(plan.scene));
+    assert.ok(!JSON.stringify(context).includes(entry.file));
+  }
+  f.advance(1000); f.push(ask("中午吃了什么")); await f.idle();
+  assert.equal(f.requests.at(-1).context.artwork, undefined);
+  assert.equal(f.requests.at(-1).data.input[0].content.length, 1);
+  assert.equal(f.imageRequests.length, 1);
+  assert.equal(f.requests.length, 5);
+});
+
+test("引用作品只看本群对应的那张，隐式回看限本人，过期后精确引用从原图恢复", async t => {
+  const f = await painter(t);
+  f.push(ask("画一只猫咪")); await f.idle();
+  f.image.plan = { ...plan, label: "蓝色鲸鱼" };
+  f.advance(1000); f.push(ask("画条鲸鱼")); await f.idle();
+  for (const event of [ask("你画了啥", 2222), ask("你画了什么", 1111, 20),
+    group([at, reply(9876), say("你画了什么")]), group([at, reply(1001), say("讲讲这幅画")],20),
+    group([at, say("讲讲这幅画"), {type:"image",data:{url:"file:///不读取"}}])]) {
+    f.advance(1000); f.push(event); await f.idle();
+    assert.equal(f.requests.at(-1).context.artwork, undefined);
+    assert.equal(f.requests.at(-1).data.input[0].content.length, 1);
+  }
+  f.advance(2000); f.push(ask("介绍一下你画的作品")); await f.idle();
+  assert.equal(f.requests.at(-1).context.artwork.label, "蓝色鲸鱼");
+  f.advance(1800001);
+  f.push(group([reply(1001), say("它为什么抱得那么紧？")],10,2222)); await f.idle();
+  const last = f.requests.at(-1);
+  assert.equal(last.context.artwork.label, plan.label);
+  assert.equal(last.data.input[0].content[1].type, "input_image");
+  f.bot.forget("g:10","1111");
+  f.advance(1000); f.push(ask("右下角是什么",2222)); await f.idle();
+  assert.equal(f.requests.at(-1).context.artwork, undefined);
+  assert.equal(f.imageRequests.length, 2);
+});
+
+test("看图或引用关闭、拒绝留存时不会偷偷带图", async t => {
+  const f = await painter(t);
+  f.push(ask("画只橘猫")); await f.idle();
+  f.bot.update({ ...f.c, vision: false });
+  f.advance(1000); f.push(group([at, reply(1001), say("讲讲这幅画")])); await f.idle();
+  assert.equal(f.requests.at(-1).context.artwork.visible, false);
+  assert.equal(f.requests.at(-1).data.input[0].content.length, 1);
+  f.bot.update({ ...f.c, rules: new Map([["10",{ ...groupRule("10"), quote:false }]]) });
+  f.advance(1000); f.push(group([at, reply(1001), say("讲讲这幅画")])); await f.idle();
+  assert.equal(f.requests.at(-1).context.artwork, undefined);
+  f.bot.update({ ...f.c });
+  f.advance(1000); f.push(ask("画只兔子，别保存", 2222)); await f.idle();
+  f.advance(1000); f.push(ask("你画了啥", 2222)); await f.idle();
+  assert.equal(f.requests.at(-1).context.artwork, undefined);
+  assert.equal(f.imageRequests.length, 2);
 });
 
 test("出图不占用本群聊天队列，本人的停止指令取消旧图，其他人不能取消或重复出图", async t => {

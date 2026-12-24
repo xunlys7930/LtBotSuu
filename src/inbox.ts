@@ -475,6 +475,17 @@ export class Inbox {
     const data = await readOriginal(this.bot.db.drawingsDir, source.file);
     if (data && this.drawing(scope,id)?.file === source.file) return data;
   }
+  // 只取本会话确认送达的手绘作品，不把原图、文件路径或 QQ 消息号传给聊天模型。
+  async drawingThumbnail(scope: string, id: number) {
+    const entry = this.drawing(scope, id);
+    if (!entry) return;
+    const cached = this.media.get(id);
+    const bytes = cached?.scope === scope && cached.at > this.bot.now() - 1800000 &&
+      cached.ref.startsWith("data:image/jpeg;base64,")
+      ? Buffer.from(cached.ref.split(",")[1],"base64") : await this.original(scope, id);
+    const thumbnail = bytes && await compress(bytes, 768).catch(() => undefined);
+    if (thumbnail && this.drawing(scope, id)) return thumbnail;
+  }
   async saveDrawing(scope: string, id: number, name: string, valid: () => boolean, automatic = false) {
     const a = this.drawing(scope, id);
     if (!a || !valid()) throw Error("当前会话没有这张可收藏的画");
