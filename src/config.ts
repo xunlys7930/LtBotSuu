@@ -56,6 +56,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
   const token = required("ONEBOT_TOKEN");
   if (!/^[!-~]{24,256}$/.test(token)) throw Error("ONEBOT_TOKEN 请用至少 24 位随机可见 ASCII 字符");
   const key = required("OPENAI_API_KEY");
+  const imageModel = read("OPENAI_IMAGE_MODEL") || "gpt-image-2.6-sunburst";
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(imageModel)) throw Error("请检查 OPENAI_IMAGE_MODEL");
   if (/^(key_|proj_|org-|user-)/.test(key)) {
     throw Error("请检查 OPENAI_API_KEY，当前填的是 ID，请改填创建时显示的完整 Secret Key");
   }
@@ -63,6 +65,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     token,
     key,
     model: required("OPENAI_MODEL"),
+    imageModel,
+    imageLimit: number("IMAGE_DAILY_LIMIT", 0, 0, 1000),
     effort,
     stop,
     port: number("PORT", 6700, 1, 65535),

@@ -28,6 +28,7 @@ export class Store {
     this.usage.exec(`
       PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS quota(day TEXT PRIMARY KEY,n INTEGER,background INTEGER,watch INTEGER);
+      CREATE TABLE IF NOT EXISTS image_quota(day TEXT PRIMARY KEY,n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS study(day TEXT,bot TEXT,slot TEXT,PRIMARY KEY(day,bot,slot));
       CREATE TABLE IF NOT EXISTS token_usage(
         day TEXT,bot TEXT,model TEXT,effort TEXT,kind TEXT,
@@ -83,6 +84,27 @@ export class Store {
   }
   count(now: number) {
     return Number(this.usage.prepare("SELECT n FROM quota WHERE day=?").get(day(now))?.n ?? 0);
+  }
+  imageCount(now: number) {
+    return Number(this.usage.prepare("SELECT n FROM image_quota WHERE day=?").get(day(now))?.n ?? 0);
+  }
+  // 画稿优化和出图各占一次总额度。出图同时占用专用额度，两项计数一起提交。
+  reserveImage(c: Config, now: number) {
+    if (c.dry || !c.imageLimit) return false;
+    this.usage.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.imageCount(now) >= c.imageLimit || !this.reserve(c, now, "direct")) {
+        this.usage.exec("ROLLBACK");
+        return false;
+      }
+      this.usage.prepare("INSERT INTO image_quota VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1")
+        .run(day(now));
+      this.usage.exec("COMMIT");
+      return true;
+    } catch (err) {
+      this.usage.exec("ROLLBACK");
+      throw err;
+    }
   }
   recordUsage(c: Pick<Config,"bot"|"model"|"effort">, now: number, kind: string, usage?: Usage) {
     if (!usage) return 0;

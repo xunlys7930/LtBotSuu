@@ -7,6 +7,8 @@ import { groupRule, parseRules } from "./groups.ts";
 
 export const defaults: Record<string, string> = {
   OPENAI_MODEL: "",
+  OPENAI_IMAGE_MODEL: "gpt-image-2.6-sunburst",
+  IMAGE_DAILY_LIMIT: "0",
   REASONING_EFFORT: "",
   BOT_QQ: "",
   OWNER_QQ: "",

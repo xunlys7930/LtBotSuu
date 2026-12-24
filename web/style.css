@@ -1040,6 +1040,11 @@ dialog::backdrop {
 .msg-image:has(img){padding:0;border:0;background:transparent}
 .msg-image img{max-width:min(200px,60vw);max-height:170px;border-radius:12px}
 .full-photo{max-width:100%;max-height:70vh;display:block;margin:12px auto 0}
+.save-drawing { margin-top: 16px; }
+#details > .switch:has([data-rule="drawing"]) { margin-bottom: 18px; }
+.save-drawing input { min-width: 0; }
+.save-drawing small { display: block; margin-top: 8px; line-height: 1.6; }
+dialog:has(.save-drawing) .full-photo { max-height: 55vh; }
 .composer{padding:9px 22px 15px;border-top:1px solid var(--line);position:relative}
 .tools {gap:2px;margin-left:-6px}
 .tools small{margin-left:auto;color:var(--pink);font-weight:600}

@@ -24,7 +24,7 @@ export function gallery(dir: string) {
     .filter((f) => f.isFile() && /\.(jpg|jpeg|gif|png|webp)$/i.test(f.name))
     .map((f) => f.name);
 }
-export async function editSticker(dir: string, name: string, image?: string) {
+export async function editSticker(dir: string, name: string, image?: string, valid?: () => boolean) {
   if (!image) {
     if (!gallery(dir).includes(name)) throw Error("请检查表情文件");
     const archive = join(dir, "archive");
@@ -44,12 +44,14 @@ export async function editSticker(dir: string, name: string, image?: string) {
         )?.format
       : null;
   if (!format || !["jpeg", "png", "webp", "gif"].includes(format)) throw Error("请检查图片格式和大小");
+  if (valid && !valid()) throw Error("当前会话或图片已失效");
   const names = gallery(dir);
   if (names.length >= 32 || names.some((n) => n.split(".")[0].toLowerCase() === name.toLowerCase()))
     throw Error("请检查是否重名，最多 32 张");
   writeFileSync(join(dir, name + "." + format), bytes, { flag: "wx" });
 }
-export function stickers(dir = fileURLToPath(new URL("../stickers/", import.meta.url))) {
+export const stickerDir = fileURLToPath(new URL("../stickers/", import.meta.url));
+export function stickers(dir = stickerDir) {
   const entries: { label: string; seg: Segment }[] = [];
   for (const name of gallery(dir).slice(0, 32)) {
     const path = join(dir, name);

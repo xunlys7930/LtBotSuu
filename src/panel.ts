@@ -89,6 +89,7 @@ export async function panel(
       paused: bot?.paused() ?? false,
       quiet: bot?.db.get("quiet") === "1",
       used: bot?.db.count(Date.now()) ?? null,
+      imagesUsed: bot?.db.imageCount(Date.now()) ?? null,
       tokenUsage: bot?.db.tokenUsage(bot.c.bot, Date.now()) ?? null,
       expired: bot ? Date.now() >= bot.c.stop : false,
       last: bot?.model.last,
@@ -380,7 +381,16 @@ export async function panel(
         if (action === "picture") {
           const url = await inbox.picture(scope, input.id);
           if (!url || bot.stopped) return json(404, { error: "图片已失效或无法读取" });
-          return json(200, { url });
+          const drawing = inbox.drawing(scope, input.id);
+          return json(200, { url, drawing: drawing && { label: drawing.label, saved: drawing.saved } });
+        }
+        if (action === "saveDrawing") {
+          if (!Number.isSafeInteger(input.id) || typeof input.name !== "string" || !input.name.trim() ||
+              input.name.length > 30 || input.dry !== false || bot.c.dry)
+            return json(400, { error: "请检查图片和表情名称" });
+          const saved = await inbox.saveDrawing(scope, input.id, input.name,
+            () => app?.bot === bot && input.version === version && !busy && !res.destroyed);
+          return json(200, { saved });
         }
         if (action === "art") {
           const items = bot.art.filter((a) => a.seg.type === "image");
@@ -417,6 +427,7 @@ export async function panel(
           busy = true;
           try {
             await editSticker(artDir, input.name, input.action === "add" ? input.image : undefined);
+            if (input.action === "archive") app.bot.inbox.stickerRemoved(input.name);
             app.bot.art = stickers(artDir);
           } finally {
             busy = false;

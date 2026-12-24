@@ -116,6 +116,8 @@ function showStatus() {
   $("#mode").title = "管理发送模式";
   $("#model").innerHTML = icon("brain") + html(base.fields.OPENAI_MODEL || "未设置模型");
   $("#usage").innerHTML = icon("bolt") + "今日请求 <b>" + (s.used ?? "—") + " / " + s.limit + "</b>";
+  const images = $("#imagesUsed");
+  if (images) images.textContent = s.imagesUsed ?? "—";
   $("#active").innerHTML = icon("groups") + "启用群聊 <b>" + s.active + "</b>";
   $("#pause").innerHTML = icon(s.paused ? "play" : "pause") + (s.paused ? "恢复聊天" : "暂停聊天");
   $("#quiet").innerHTML = icon("moon") + (s.quiet ? "退出潜水" : "进入潜水");
@@ -305,6 +307,12 @@ function render(target = {}) {
           `<label class="field">停止调用时间 · 本地<input type="datetime-local" id="stop" step="1" value="${localDate(F.STOP_AT)}"><small>留空表示不按日期停止。</small></label>`,
       ) +
       section(
+        "手绘与表情包",
+        input("生图模型 ID", "OPENAI_IMAGE_MODEL", "text", "与聊天共用 OpenAI 密钥。可换用 gpt-image-2.6-flare。", "required") +
+          num("IMAGE_DAILY_LIMIT", "每日生图上限 · 张", 0, 1000,
+            '今天已请求 <b id="imagesUsed"></b> 张。填 0 关闭。每张通常用一次对话和一次生图，预览不出图。'),
+      ) +
+      section(
         "群聊默认行为",
         flag("WATCH_GROUP", "主动看群", "有新话题时判断是否接话。") +
           flag("VISION", "图片识别", "直接互动时按需发送缩略图。") +
@@ -452,6 +460,7 @@ function details() {
    .join("")}</div>
  <div class="formgrid options">${tri("watch", "主动接话", "WATCH_GROUP")}${tri("vision", "看图", "VISION")}${tri("diary", "日记", "DIARY")}
  <label class="field">冷却 · 秒<input type="number" min="1" max="600" step="0.001" data-rule="cooldown" value="${g.cooldown ? g.cooldown / 1000 : ""}" placeholder="${Number(state.fields.COOLDOWN_MS) / 1000}"></label></div>
+ ${toggle("允许群友约画", "drawing", g.drawing !== false, "每日生图上限在「聊天与用量」里设置。", "rule")}
  <label class="field">本群专属设定<textarea data-rule="prompt" rows="2" maxlength="1500" placeholder="可选，例如只聊已播出的剧情，别剧透">${html(g.prompt)}</textarea></label>
  <div class="detailEnd"><span>${icon("smile")}本群心情　${status.groupStats[g.id]?.mood ?? "—"}</span><button data-action="diary">本群日记</button><button data-action="remove">${icon("trash")}移除群聊</button></div>`;
 }
@@ -623,6 +632,7 @@ function openAdd() {
       poke: true,
       named: true,
       quote: true,
+      drawing: true,
       watch: null,
       vision: null,
       diary: null,
@@ -646,7 +656,7 @@ async function gallery(data) {
           (name) =>
             `<button data-archive="${html(name)}" title="移出图库">${html(name)}${icon("close")}</button>`,
         )
-        .join("") || "当前使用内置 QQ 表情";
+        .join("") || "还没有表情包。可以上传图片，也可以在消息中打开手绘图收藏。";
     if (data.action === "add" && box.isConnected) {
       $("#sticker").value = "";
       $("#label").value = "";

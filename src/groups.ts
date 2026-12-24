@@ -7,6 +7,7 @@ export type GroupRule = {
   poke: boolean;
   named: boolean;
   quote: boolean;
+  drawing: boolean;
   watch: boolean | null;
   vision: boolean | null;
   diary: boolean | null;
@@ -23,6 +24,7 @@ export function groupRule(id: string): GroupRule {
     poke: true,
     named: true,
     quote: true,
+    drawing: true,
     watch: null,
     vision: null,
     diary: null,
@@ -44,6 +46,11 @@ export function parseRules(raw: string) {
       )
         throw Error();
       const rule = groupRule(item.id);
+      // 旧的群设置没有此项，仍由全局生图额度控制。
+      if (item.drawing !== undefined) {
+        if (typeof item.drawing !== "boolean") throw Error();
+        rule.drawing = item.drawing;
+      }
       for (const key of ["at", "poke", "named", "quote"] as const) {
         if (typeof item[key] !== "boolean") throw Error();
         rule[key] = item[key];

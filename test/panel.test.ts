@@ -555,6 +555,66 @@ test("补取历史限定原群和私聊，跨页去重，重启可读，清空�
   assert.equal((await read("history", "p:456")).lines.length, 2);
 });
 
+test("面板仅能收藏本会话已确认的手绘图，移出后可重新命名收藏，配置重启保留", { timeout: 15000 }, async t => {
+  const f = await fixture(t), first = await f.get();
+  assert.equal(first.fields.IMAGE_DAILY_LIMIT, "0");
+  assert.equal(first.groups[0].drawing, true);
+  first.fields.DRY_RUN = "false";
+  first.fields.IMAGE_DAILY_LIMIT = "-1";
+  assert.equal((await f.post("save", first)).status, 400);
+  first.fields.IMAGE_DAILY_LIMIT = "5";
+  first.fields.OPENAI_IMAGE_MODEL = "mock-image";
+  assert.equal((await f.post("save", first)).status, 200);
+  const s = await f.get();
+  const sample = (await sharp({ create: { width: 30, height: 30, channels: 3, background: "orange" } })
+    .png().toBuffer()).toString("base64");
+  const real = fetch;
+  t.mock.method(globalThis, "fetch", (input: string | URL, init: RequestInit) => {
+    if (String(input) === "http://127.0.0.1:1/fake") {
+      const plan = { draw: true, scene: "彩铅，小狗追球", label: "小狗追球", reply: "接住啦", opening: "", format: "square" };
+      return Response.json({ status: "completed", output: [{ type: "message", content: [
+        { type: "output_text", text: JSON.stringify(plan) },
+      ] }] });
+    }
+    if (String(input) === "http://127.0.0.1:1/images/generations") {
+      assert.equal(JSON.parse(String(init.body)).model, "mock-image");
+      return Response.json({ data: [{ b64_json: sample }] });
+    }
+    return real(input, init);
+  });
+  const ws = new WebSocket("ws://127.0.0.1:" + f.port + "/onebot", {
+    headers: { Authorization: "Bearer " + f.token },
+  });
+  await once(ws, "open");
+  const msg = (action: string, extra = {}) => f.post("messages", { ...s, scope: "g:10", action, dry: false, ...extra });
+  const received = once(ws, "message");
+  ws.send(JSON.stringify({ ...group([say("小酥，画只小狗")]), self_id: 123,
+    time: Math.floor(Date.now() / 1000), message_id: 1 }));
+  const outbound = JSON.parse((await received)[0].toString());
+  assert.equal(outbound.params.message.at(-1).type, "image");
+  assert.equal((await msg("saveDrawing", { id: 1, name: "不存在" })).status, 400);
+  ws.send(JSON.stringify({ status: "ok", retcode: 0, echo: outbound.echo, data: { message_id: 12 } }));
+  const ack = once(ws, "pong"); ws.ping(); await ack;
+  const view = await (await msg("read")).json() as any;
+  const id = view.lines.at(-1).id;
+  const picture = await (await msg("picture", { id })).json() as any;
+  assert.equal(picture.drawing.label, "小狗追球");
+  assert.equal((await f.get()).status.imagesUsed, 1);
+  for (const input of [{ dry: true }, { name: "../x" }, { id: String(id) }, { id: 1 }, { name: "" }])
+    assert.equal((await msg("saveDrawing", { id, name: "追球", ...input })).status, 400);
+  assert.equal((await msg("saveDrawing", { id, name: "追球", scope: "g:20" })).status, 403);
+  assert.deepEqual(await (await msg("saveDrawing", { id, name: "追球" })).json(), { saved: "追球" });
+  assert.deepEqual(await (await f.post("stickers", { ...s, action: "archive", name: "追球.jpeg" })).json(), { files: [] });
+  assert.deepEqual(await (await msg("saveDrawing", { id, name: "接球" })).json(), { saved: "接球" });
+  ws.terminate();
+  await f.restart();
+  const next = await f.get();
+  assert.equal(next.fields.IMAGE_DAILY_LIMIT, "5");
+  assert.equal(next.fields.OPENAI_IMAGE_MODEL, "mock-image");
+  assert.equal(next.status.imagesUsed, 1);
+  assert.deepEqual(await (await f.post("stickers", next)).json(), { files: ["接球.jpeg"] });
+});
+
 test("图库只允许有效图片和安全名称，移出后保留原件", async (t) => {
   const f = await fixture(t),
     s = await f.get();

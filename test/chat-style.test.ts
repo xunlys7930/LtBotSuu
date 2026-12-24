@@ -140,8 +140,9 @@ test("被朋友记挂和普通夸奖有区别，问喜好时能选边，纠错�
   assert.equal(wrong.chatStyle,undefined);
   assert.equal(wrong.memories[0].relationship.feeling,undefined);
   assert.equal((await ask("那好吧","嗯")).memories[0].relationship.feeling,undefined);
-  assert.equal((await ask("小酥画好了吗","没开工，我画不了图")).chatStyle,undefined);
-  assert.match(f.requests.at(-1).data.instructions,/不能现场画图/);
+  assert.equal((await ask("小酥画好了吗","这回还没动笔呀")).chatStyle,undefined);
+  assert.equal(f.requests.at(-1).context.drawing.busy,false);
+  assert.match(f.requests.at(-1).data.instructions,/没动笔/);
   assert.equal(f.requests.length,5);
 });
 

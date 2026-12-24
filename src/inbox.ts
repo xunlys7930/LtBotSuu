@@ -1,7 +1,8 @@
 import type { Bot } from "./bot.ts";
 import type { Event, Send } from "./onebot.ts";
 import { parseContent } from "./onebot.ts";
-import { compress, thumbnail, type Segment } from "./media.ts";
+import { compress, editSticker, stickers, thumbnail, type Segment } from "./media.ts";
+import { sensitiveArt } from "./drawing.ts";
 import { clean } from "./model.ts";
 import { day } from "./store.ts";
 import { recallKey } from "./recall.ts";
@@ -29,11 +30,13 @@ type Line = {
   preview?: boolean;
 };
 
+type Artwork = { user: string; label: string; remote: string; saved?: string };
+type Media = { scope: string; ref: string; at: number; artwork?: Artwork };
 // 展示用的消息和模型上下文分开。图片只用会话和序号按需读取。
 export class Inbox {
   private bot: Bot;
   private send: Send;
-  private media = new Map<number, { scope: string; ref: string; at: number }>();
+  private media = new Map<number, Media>();
   private get db() {
     return this.bot.db.db;
   }
@@ -154,6 +157,8 @@ export class Inbox {
       valid.map(()=>"?").join(",")+")").run(accepted?1:-1,this.account,...valid);
   }
   forget(scope:string,user:string) {
+    for (const [id, item] of this.media)
+      if (item.scope === scope && item.artwork?.user === user) this.media.delete(id);
     this.bot.db.set(recallKey(this.account,scope,user),this.bot.now());
     this.db.prepare("UPDATE chat_history SET recall=-1 WHERE bot=? AND scope=? AND author=?")
       .run(this.account,scope,user);
@@ -432,7 +437,37 @@ export class Inbox {
     const url = item.ref.startsWith("data:") ? item.ref : await thumbnail(item.ref);
     if (this.allowed(scope) && this.media.get(id) === item) return url;
   }
-  async deliver(scope: string, parts: Segment[], from: "me" | "bot") {
+  // 面板用本机行号，QQ 用实际送达的消息号。没引用时只认本人在本会话最近一张。
+  drawing(scope: string, ref: number | string, user?: string) {
+    this.prune();
+    for (const [id, item] of [...this.media].reverse()) {
+      const a = item.artwork;
+      if (item.scope === scope && a && (typeof ref === "number" ? id === ref : ref ? a.remote === ref : a.user === user))
+        return { id, label: a.label, saved: a.saved };
+    }
+  }
+  async saveDrawing(scope: string, id: number, name: string, valid: () => boolean) {
+    this.prune();
+    const item = this.media.get(id), a = item?.artwork;
+    if (!item || item.scope !== scope || !a || !this.allowed(scope) || this.bot.c.dry ||
+        !item.ref.startsWith("data:image/jpeg;base64,") || !valid())
+      throw Error("当前会话没有这张可收藏的画");
+    if (a.saved) return a.saved;
+    const label = name.trim() || a.label;
+    if (sensitiveArt.test(label.normalize("NFKC"))) throw Error("请检查表情名称，避免隐私信息");
+    await editSticker(this.bot.artDir, label, item.ref.split(",")[1],
+      () => !this.bot.stopped && valid() && !!this.drawing(scope, id) && !a.saved);
+    a.saved = label;
+    this.bot.art = stickers(this.bot.artDir);
+    return label;
+  }
+  stickerRemoved(filename: string) {
+    for (const item of this.media.values()) {
+      const a = item.artwork;
+      if (a?.saved && filename === a.saved + ".jpeg") delete a.saved;
+    }
+  }
+  async deliver(scope: string, parts: Segment[], from: "me" | "bot", drawing?: Pick<Artwork, "user" | "label">) {
     if (this.bot.stopped || !this.allowed(scope) || this.manual(scope) !== (from === "me")) return;
     if (parts.some((part, i) => part.type !== "image" && part.type !== "text" &&
         !(part.type === "reply" && i === 0 && parts.length > 1 && from === "bot" &&
@@ -446,7 +481,7 @@ export class Inbox {
       if (part.type === "text") text += part.data.text;
       if (part.type === "image") image = imageData(part);
     }
-    this.append(
+    const id = this.append(
       scope,
       from,
       from === "me" ? "我" : this.bot.c.aliases[0],
@@ -456,6 +491,9 @@ export class Inbox {
       this.bot.now(),
       this.bot.c.dry,
     );
+    const item = id && this.media.get(id);
+    if (item && drawing && from === "bot" && !this.bot.c.dry)
+      item.artwork = { ...drawing, remote: result };
     return result;
   }
   async post(scope: string, input: { text?: unknown; image?: unknown; sticker?: unknown }) {

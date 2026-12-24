@@ -103,6 +103,43 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
     const caption = pending ? "处理中" : data?.dry ? "预览" : "发送";
     if (send.textContent !== caption) send.innerHTML = icon("send") + caption;
   }
+  function drawingForm(d, drawing, scope, id) {
+    const form = document.createElement("form");
+    form.className = "save-drawing";
+    form.innerHTML = '<div class="entry"><input aria-label="表情名称" maxlength="30" required>' +
+      '<button type="submit" class="primary">存为表情包</button></div><small role="status"></small>';
+    const name = form.querySelector("input"), submit = form.querySelector("button");
+    const hint = form.querySelector("small");
+    name.value = drawing.label;
+    const help = "表情库由所有群聊和私聊共用，保存后可在角色设定中移出。";
+    hint.textContent = help;
+    name.oninput = () => {
+      hint.textContent = help;
+      submit.disabled = !name.value.trim();
+    };
+    function stored(label) {
+      name.value = label;
+      name.disabled = submit.disabled = true;
+      submit.textContent = "已收藏";
+      hint.textContent = "已存入共用表情库，可在聊天时选用。";
+    }
+    if (drawing.saved) stored(drawing.saved);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (!name.value.trim() || submit.disabled) return;
+      name.disabled = submit.disabled = true;
+      try {
+        const result = await request("saveDrawing", { scope, id, name: name.value.trim(), dry: false });
+        drawing.saved = result.saved;
+        stored(result.saved);
+      } catch (err) {
+        hint.textContent = friendly(err);
+        name.disabled = submit.disabled = false;
+        name.focus();
+      }
+    };
+    d.append(form);
+  }
   function renderLines(lines) {
     const key = current + "|" + lines.map((x) => x.id + (x.image ? "i" : "")).join(",");
     if (lastLines === key) return;
@@ -128,12 +165,17 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
         btn.className = "msg-image";
         btn.innerHTML = icon("photo") + "查看图片";
         const scope = current;
+        let drawing;
         btn.onclick = async () => {
           if (btn.querySelector("img")) {
             const d = document.querySelector("#dialog");
             d.innerHTML = `<div class="modalHead"><h3>图片</h3><button aria-label="关闭">${icon("close")}</button></div><img class="full-photo" alt="消息图片">`;
             d.querySelector("img").src = btn.querySelector("img").src;
             d.querySelector("button").onclick = () => d.close();
+            if (drawing) {
+              d.querySelector("h3").textContent = "手绘图";
+              drawingForm(d, drawing, scope, x.id);
+            }
             d.onclose = () => {
               d.replaceChildren();
               d.onclose = null;
@@ -147,6 +189,8 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
             if (disposed || scope !== current || !btn.isConnected) return;
             const pinned = log.scrollHeight - log.scrollTop - log.clientHeight < 90;
             const img = new Image();
+            drawing = res.drawing;
+            if (drawing) btn.setAttribute("aria-label", "查看手绘图或存为表情包");
             img.alt = "消息图片";
             img.onload = () => {
               if (pinned) log.scrollTop = log.scrollHeight;

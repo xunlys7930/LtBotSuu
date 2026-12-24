@@ -48,13 +48,15 @@ export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
     serial = 1,
     active = 0;
   const requests: any[] = [],
+    imageRequests: any[] = [],
     sent: any[] = [],
     previews: string[] = [];
   const sim = { status: 200, wait: 0, peak: 0, output: { ...answer } as any, responses: [] as object[] };
+  const image = { status: 200, wait: 0, response: {} as object, plan: undefined as object | undefined };
   const http = createServer(async (req, res) => {
     if (
       req.method !== "POST" ||
-      req.url !== "/v1/responses" ||
+      (req.url !== "/v1/responses" && req.url !== "/v1/images/generations") ||
       req.headers.authorization !== "Bearer fake-test"
     ) {
       res.writeHead(400).end();
@@ -63,6 +65,12 @@ export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
     let body = "";
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
+    if (req.url === "/v1/images/generations") {
+      imageRequests.push(data);
+      if (image.wait) await delay(image.wait);
+      res.writeHead(image.status, { "Content-Type": "application/json" }).end(JSON.stringify(image.response));
+      return;
+    }
     requests.push({ data, context: JSON.parse(data.input[0].content[0].text) });
     active++;
     sim.peak = Math.max(sim.peak, active);
@@ -70,6 +78,7 @@ export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
     active--;
     res.writeHead(sim.status, { "Content-Type": "application/json" });
     const result =
+      data.text.format.schema.properties.draw ? image.plan :
       data.text.format.name === "decision" && data.text.format.schema.properties.entry
         ? { entry: "今天有人叫我。", dream: "梦到了云。" }
         : data.text.format.schema.properties.summary
@@ -90,6 +99,7 @@ export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
   const c = { ...settings(), dry: false, port: 0, merge: 35, cooldown: 25, wait: 120, ...overrides };
   const app = await start(c, {
     dir,
+    artDir: join(dir, "stickers"),
     endpoint: "http://127.0.0.1:" + port + "/v1/responses",
     now: () => now,
     preview: (s) => previews.push(s),
@@ -120,6 +130,8 @@ export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
   });
   return {
     sim,
+    image,
+    imageRequests,
     requests,
     sent,
     previews,

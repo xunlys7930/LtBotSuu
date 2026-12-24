@@ -10,7 +10,8 @@ import { attitudeOf, hostile, resolveAttitude, type Attitude } from "./attitude.
 import { findJoke, JokeMemory, keyStage, stripName, type KeyStage } from "./jokes.ts";
 import { ChatStyle, memeCue, nextFeeling, sceneOf, serious, toneQuote, type Feeling } from "./chat-style.ts";
 import { decode, type Event, type Send } from "./onebot.ts";
-import { stickers, conversationImages, type Segment } from "./media.ts";
+import { stickerDir, stickers, conversationImages, type Segment } from "./media.ts";
+import { artLine, drawingProgress, generateImage, sensitiveArt, stickerRequest, stopDrawing, wantsDrawing } from "./drawing.ts";
 import { Inbox } from "./inbox.ts";
 import { recallChat, recallIntent } from "./recall.ts";
 import { Reactions } from "./reactions.ts";
@@ -41,6 +42,7 @@ type Thread = {
   covered: number;
 };
 type Incoming = Event & {
+  artCall?: boolean;
   historyId?:number;
   nicknames?: boolean;
   regrouped?: boolean;
@@ -56,6 +58,7 @@ function pointsBack(prompt: string) {
   return /^(?:看一下|看看|看下|看到了?吗|怎么看|怎么想|觉得呢|回答一下|说说|评价一下|上面|上边|刚才|刚刚|前面|上一条|上条|之前说的|我刚|我上面|这[个条张事句是咋样]|这怎么|咋办|怎么办|怎么回事|什么情况|啥意思|什么意思|然后呢)/.test(request);
 }
 type Room = {
+  painting?: { user: string; controller: AbortController };
   answers:RecentAnswers;
   games: {action:Action;time:number}[];
   playing:boolean;
@@ -161,6 +164,7 @@ export class Bot {
   now: () => number;
   rooms = new Map<string, Room>();
   art: ReturnType<typeof stickers>;
+  artDir: string;
   inbox: Inbox;
   knowledge: Knowledge;
   learning: Learning;
@@ -174,7 +178,8 @@ export class Bot {
     this.db = store;
     this.model = model;
     this.now = model.now;
-    this.art = stickers(artDir);
+    this.artDir = artDir ?? stickerDir;
+    this.art = stickers(this.artDir);
     this.inbox = new Inbox(this, send);
     this.knowledge = new Knowledge(store.db, c.bot);
     this.learning = new Learning(model, this.knowledge);
@@ -222,7 +227,12 @@ export class Bot {
       r.threads.clear();
     }
   }
+  private cancelDrawing(r: Room) {
+    r.painting?.controller.abort();
+    r.painting = undefined;
+  }
   private cancel(r: Room) {
+    this.cancelDrawing(r);
     r.answers.clear();
     r.refused = r.recentCapability = undefined;
     r.games=[];
@@ -252,6 +262,8 @@ export class Bot {
     for (const [scope, r] of this.rooms) {
       const id = scope.slice(2);
       const allowed = scope.startsWith("g:") ? next.groups.has(id) : next.friends.has(id);
+      if (old.key !== next.key || old.model !== next.model || old.imageModel !== next.imageModel ||
+          old.imageLimit !== next.imageLimit || old.stop !== next.stop) this.cancelDrawing(r);
       if (
         !allowed ||
         old.persona !== next.persona ||
@@ -285,6 +297,7 @@ export class Bot {
     this.games.forget(scope,user,this.now());
     this.life.forget(scope,user);
     const r = this.getRoom(scope);
+    if (r.painting?.user === user) this.cancelDrawing(r);
     r.answers.forget(user);
     if (r.refused?.user === user) r.refused = undefined;
     if (r.recentCapability?.user === user) r.recentCapability = undefined;
@@ -360,7 +373,10 @@ export class Bot {
       const chat=this.games.boardChat(e.scope,e.user,now);
       if (chat && (!e.quote || e.quote===chat.replyId)) e.boardVersion=chat.version;
     }
-    const reply = quotedText(thread, e.quote, now) !== undefined || !!(e.quote && reference);
+    const artText = artLine(e.text, names);
+    const artQuote = !!(e.quote && rule?.quote !== false && this.inbox.drawing(e.scope, e.quote));
+    const reply = quotedText(thread, e.quote, now) !== undefined || !!(e.quote && reference) ||
+      (artQuote && stickerRequest(artText) !== undefined);
     const watching = group && (rule?.watch ?? c.watch) && this.db.get("quiet") !== "1";
     // 只有本人能消耗自己的续聊机会。有人在模型生成期间补充，也先按本人排队。
     for (const [user, until] of r.awaiting) if (until <= now) r.awaiting.delete(user);
@@ -369,6 +385,11 @@ export class Bot {
     const elsewhere = e.quote || e.text.includes("[提及他人]");
     const personal = !e.poke && !e.mention && !e.text.includes("[提及他人]") && (!e.quote || reply);
     const hush = personal && asksForSilence(e.text,names);
+    if (personal && r.painting?.user === e.user && (stopDrawing.test(artText) || hush)) {
+      this.cancelDrawing(r);
+      if (!hush) this.track(this.send(e.scope, [text("好，收笔啦")]).then(() => {}));
+      return;
+    }
     const active = r.answering && !r.delivering && r.inFlight.some(x => x.user === e.user);
     if (personal && (hush || noMemory.test(e.text) || correctsTurn(e.text))) {
       const affected=[...r.batch,...(active?r.inFlight:[])].filter(x=>x.user===e.user);
@@ -404,6 +425,7 @@ export class Bot {
     }
     const direct =
       !group ||
+      (personal && r.painting?.user === e.user && rule?.quote !== false && drawingProgress.test(artText)) ||
       !!e.followUp ||
       (e.boardVersion!==undefined && !named && !e.at) ||
       (watching && !!reference && reference.context.feedback && !named && !e.at && !elsewhere && !e.poke) ||
@@ -412,6 +434,14 @@ export class Bot {
       (named && rule?.named !== false) ||
       (reply && rule?.quote !== false);
     if (!direct && (e.poke || e.at || named || reply)) return;
+    // 不把主动看群、旁人插话或无关续聊变成付费动作。
+    const followingArt = e.followUp && thread && now - (thread.until - c.ttl) < 120000 &&
+      (/画画|画图|生图|手绘|会画/.test(thread.history.at(-1)?.question ?? "") ||
+        (stickerRequest(artText) !== undefined && this.inbox.drawing(e.scope, "", e.user)));
+    e.artCall = !!(direct && !e.poke && !e.mention && !e.text.includes("[提及他人]") &&
+      (!group || (e.at && rule?.at !== false) || (named && rule?.named !== false) ||
+        (reply && rule?.quote !== false) || followingArt ||
+        (r.painting?.user === e.user && drawingProgress.test(artText))));
     // 发过游戏单的同一人可以直接选游戏，不把另一个人的“抽卡”也当作给小酥的指令。
     const picking=group && rule?.quote!==false && !elsewhere && !e.poke && !e.image &&
       ((thread?.gameUntil??0)>now || (r.playing && r.participants.has(e.user)) ||
@@ -528,6 +558,7 @@ export class Bot {
       case "/用量": {
         const u=this.db.tokenUsage(this.c.bot,this.now());
         return "今日请求 "+this.db.count(this.now())+"/"+this.c.limit+
+          "，生图 "+this.db.imageCount(this.now())+"/"+this.c.imageLimit+
           "，其中本账号有用量回报 "+(u.reports ?? 0)+" 次。累计 "+(u.total ?? 0)+" Token，输入 "+
           (u.input ?? 0)+"（含缓存 "+(u.cached ?? 0)+"），输出 "+(u.output ?? 0)+"（含推理 "+(u.reasoning ?? 0)+"）。";
       }
@@ -582,11 +613,111 @@ export class Bot {
         break;
     }
   }
+  private drawingStatus(scope: string) {
+    const c = this.c, now = this.now();
+    return {
+      enabled: !c.dry && this.rule(scope)?.drawing !== false && c.imageLimit > 0 && now < c.stop &&
+        this.db.imageCount(now) < c.imageLimit,
+      busy: !!this.rooms.get(scope)?.painting,
+    };
+  }
+  private async artTurn(scope: string, r: Room, user: string, events: Incoming[], request: string,
+    save: string | undefined, pictures: (string | undefined)[], valid: () => boolean) {
+    const c = this.c, group = scope.startsWith("g:"), rule = this.rule(scope);
+    const quote = events.find(e => e.quote)?.quote ?? "";
+    const source = events.find(e => e.text && e.artCall) ?? events[0];
+    const remember = !noMemory.test(request);
+    const message = (line: string) => {
+      const parts: Segment[] = [];
+      if (group) parts.push({ type: "reply", data: { id: source.id.split(":").at(-1)! } });
+      if (line) parts.push(text(line));
+      return parts;
+    };
+    const respond = async (line: string, art?: { image: string; label: string }, active = valid) => {
+      if (!active()) return;
+      const parts = message(line);
+      if (art) parts.push({ type: "image", data: { file: "base64://" + art.image } });
+      const id = art ? await this.inbox.deliver(scope, parts, "bot", remember ? { user, label: art.label } : undefined)
+        : await this.send(scope, parts);
+      if (!id || !active()) return;
+      const end = this.now();
+      this.inbox.markRecall(events.map(e => e.historyId), false);
+      r.next = end + (rule?.cooldown ?? c.cooldown);
+      if (group) {
+        this.db.activity(scope, day(end), "direct", 0, !!pictures.length, rule?.diary ?? c.diary);
+        r.watchAfter = end + Math.max(600000, c.interval);
+      }
+      if (!remember) return;
+      const thread = r.threads.get(user);
+      const prior = thread && thread.until > end ? thread : undefined;
+      const answer = art ? line + " [已发手绘图：" + art.label + "]" : line;
+      r.threads.set(user, {
+        ...prior, until: end + c.ttl, covered: Math.max(0, (prior?.covered ?? 0) - 1),
+        history: [...(prior?.history ?? []), { question: request, answer }].slice(-c.history),
+        quotes: [...(prior?.quotes ?? []), [{ id, text: answer }]].slice(-c.history),
+      });
+      if (group && rule?.quote !== false) r.awaiting.set(user, end + c.ttl);
+    };
+    if (save !== undefined) {
+      if (this.roleOf(user) === "普通用户") return respond("你可以在 QQ 里收藏这张图呀。我的共用表情库得由主人或管理员来加");
+      const entry = this.inbox.drawing(scope, quote, user);
+      if (!entry || (quote && rule?.quote === false))
+        return respond("没找到那张画，引用我刚发的手绘图再说「存成表情包」吧");
+      if (entry.saved) return respond("这张已经存过啦，叫「" + entry.saved + "」");
+      try {
+        const label = await this.inbox.saveDrawing(scope, entry.id, save, valid);
+        return respond("收进共用表情库啦，叫「" + label + "」");
+      } catch (err) {
+        return respond(err instanceof Error && /重名/.test(err.message)
+          ? "没存上，可能重名了，或者表情库已经满 32 张了" : "没存上，换个简短的中英文名字试试？");
+      }
+    }
+    if (r.painting) return respond(r.painting.user === user ? "还在画这张呢，等我一下呀" : "手上这张还没画完，等会儿再喊我吧");
+    if (rule?.drawing === false || !c.imageLimit) return respond("这里还没开画画功能呢");
+    if (c.dry) return respond("现在是本机预览，这次不会调用生图模型");
+    if (!this.drawingStatus(scope).enabled || this.db.count(this.now()) + 2 > c.limit)
+      return respond("这会儿没有可用的画画额度啦");
+    if (sensitiveArt.test(request.normalize("NFKC"))) return respond("换个不带隐私和链接的题材吧");
+    if (request.length > 1200) return respond("这张想放的东西太多了，挑最想画的几处告诉我吧");
+    const job = r.painting = { user, controller: new AbortController() };
+    const active = () => !this.stopped && !job.controller.signal.aborted && r.painting === job &&
+      !this.inbox.manual(scope) && !this.paused() && this.now() < c.stop;
+    const current = () => active() && valid();
+    const done = () => { if (r.painting === job) r.painting = undefined; };
+    let dispatched = false;
+    try {
+      const { images } = await conversationImages((rule?.vision ?? c.vision) ? pictures : [], request, false);
+      if (!current()) return;
+      if (pictures.length && images.length !== pictures.length)
+        return await respond("参考图没看全，发一两张能看清的图，或者用文字告诉我想画什么吧");
+      const result = await this.model.run("direct", { drawingRequest: request }, images, current);
+      if (!current()) return;
+      const plan = result?.drawing;
+      if (!plan) return await respond(result?.reply || "没想好这张怎么下笔，换个说法试试？");
+      // 画图比聊天慢，交给独立任务。停机、断线、撤销、接管等会取消这张画。
+      const opening = plan.opening;
+      const timer = opening && setTimeout(() => {
+        if (active()) this.track(this.send(scope, message(opening)).then(() => {}));
+      }, 4000);
+      const image = generateImage(this.model, plan, job.controller.signal).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+      this.track(image.then(async resultImage => {
+        if (!active() || !resultImage) return;
+        if (resultImage.image)
+          await respond(result.reply || "画好啦", { image: resultImage.image, label: plan.label }, active);
+        else await respond(resultImage.error || "这次没画成……", undefined, active);
+      }).finally(done));
+      dispatched = true;
+    } finally {
+      if (!dispatched) done();
+    }
+  }
   private readTool(scope:string,user:string,line:string):ReadTool|undefined {
     if (/改成|设为|清空|加满|扣分|加分|重置|管理员|其他人|别人|\d{5}|提及他人/.test(line)) return;
     if (/^(?:你|你们)?(?:现在|都)?(?:可以|能|会|有)?(?:调用|使用|用|调)?(?:一下|什么|哪些|啥|什么样的)?工具(?:吗|呢|呀)?$/.test(line))
       return {name:"get_capabilities",description:"查看此会话目前支持的查询和游戏操作",
-        read:()=>({queries:["近况","你和我的关系","自己的共同回忆"],
+        read:()=>({queries:["近况","你和我的关系","自己的共同回忆"],drawing:this.drawingStatus(scope),
           games:this.games.catalog(scope,this.now()),playing:!!this.games.boardChat(scope,user,this.now())})};
     if (/^(?:你)?(?:现在|今天|最近)?(?:在干嘛|在做什么|在忙什么|饿不饿|饿了吗|想吃什么|状态如何)|今日目标|今天的?小?目标|你的状态|你今天想做什么/.test(line))
       return {name:"get_status",description:"查看小酥此刻的虚拟日常和今天的小目标",
@@ -658,7 +789,9 @@ export class Bot {
           /^(?:在吗|早安?|晚安|嗨|你好|哈喽|我也来|我也是)?$/.test(stripName(e.text, names)));
         const separate = new Set(batch.filter(e=>{
           const line=stripName(e.text,names);
-          return e.boardVersion!==undefined || e.nicknames!==undefined || cutFeedback(e.text) || e.beforeCall ||
+          const art = artLine(e.text,names);
+          return wantsDrawing(art) || stickerRequest(art) !== undefined ||
+            e.boardVersion!==undefined || e.nicknames!==undefined || cutFeedback(e.text) || e.beforeCall ||
             recallIntent(line) || storyMove(line,currentStory(r.threads.get(e.user),this.now(),this.c.ttl));
         }).map(e=>e.user));
         const isolated = separate.has(first.user);
@@ -794,6 +927,15 @@ export class Bot {
     const reference=single && (!group || this.rule(scope)?.quote!==false)
       ? r.answers.find(single,line,events.find(e=>e.quote)?.quote??"") : undefined;
     const prompt=stripName(query,names);
+    if (single && !passive && events.some(e=>e.artCall) && !events.some(e=>e.poke || e.mention ||
+        e.text.includes("[提及他人]") || e.beforeCall || e.joining || asksForSilence(e.text,names))) {
+      const lines = events.map(e=>artLine(e.text,names)).filter(Boolean);
+      const save = lines.length === 1 && !pictures.length ? stickerRequest(lines[0]) : undefined;
+      const drawing = lines.join("，");
+      if (save !== undefined || wantsDrawing(drawing) || (r.painting && drawingProgress.test(drawing))) {
+        return this.artTurn(scope, r, single, events, drawing, save, pictures, valid);
+      }
+    }
     // 先判断是否在追问角色的选择，避免“刚才提的电影选好没”触发群友历史检索。
     const pendingChoice=single ? choiceCue(prompt,history) : undefined;
     const recalling=single && !(pendingChoice && /^(?:刚才|之前)(?:说|提)的/.test(prompt)) && recallIntent(prompt);
@@ -944,6 +1086,7 @@ export class Bot {
         publicContext: supportFromPeer ? {recent:"你已拒绝同群另一位成员的越界发言",secondsAgo:Math.round((now-issue!.at)/1000)}
           : replyingToPeer ? {recent:lastAbility!.topic} : undefined,
         capability: capability ? {canUseGallery:art.length>0,attached:!!image} : undefined,
+        drawing: this.drawingStatus(scope),
         nameUpdate: nameRequests.size ? Object.fromEntries(users.flatMap((u,i)=>nameRequests.has(u)
           ? [[i+1,nameChanges.has(u) ? (nameChanges.get(u) ? "使用新称呼" : "恢复默认") : "未改动"]] : [])) : undefined,
         noMemory: skipMemory.size ? true : undefined,
@@ -1009,7 +1152,8 @@ export class Bot {
     if (direct && group && !passive && !board && !story && !chatRecall && !explaining && !joke && !tool && !nameChanges.size &&
         received!==r.received && !events.some(e=>e.regrouped || e.beforeCall) && users.length<6 &&
         this.now()-events[0].time<=this.c.wait && this.rule(scope)?.quote!==false) {
-      const queued=r.batch.filter(e=>!users.includes(e.user) && e.boardVersion===undefined && !e.jokeOnly);
+      const queued=r.batch.filter(e=>!users.includes(e.user) && e.boardVersion===undefined && !e.jokeOnly &&
+        !wantsDrawing(artLine(e.text,names)) && stickerRequest(artLine(e.text,names))===undefined);
       const more=[...queued,...this.nearby(scope,r,[...events,...queued],names)];
       if (more.length) {
         const cluster=await topicUsers([...events,...more],names);

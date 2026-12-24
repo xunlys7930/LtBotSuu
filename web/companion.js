@@ -5,7 +5,7 @@ const clock = at => new Date(at).toLocaleTimeString("zh-CN",{hour12:false});
 const shortDate = at => new Date(at).toLocaleString("zh-CN",{
   month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false,
 });
-const kinds = {direct:"直接对话",watch:"主动看群",diary:"日记",owner:"主动私聊",tool:"工具续答",study:"自动学习",research:"联网查询"};
+const kinds = {direct:"直接对话",image:"手绘生图",watch:"主动看群",diary:"日记",owner:"主动私聊",tool:"工具续答",study:"自动学习",research:"联网查询"};
 const emotions = ["开心","兴奋","委屈","害羞","生气","好奇","得意","失落"];
 const metric = (label,value,color="rose") =>
   `<span class="cpMeter ${color}"><span>${label}</span><progress aria-label="${label}" value="${value??0}" max="100" ${value==null?'aria-valuetext="暂无记录"':""}></progress><b>${value??"—"}</b></span>`;
