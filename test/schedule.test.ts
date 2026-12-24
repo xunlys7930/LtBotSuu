@@ -66,6 +66,8 @@ test("日记在 17:00 整理，提前下线后仍按原日期与原计数补写�
   await f.idle();
   assert.deepEqual(f.requests[0].context.interactionCounts,{direct:1,pokes:2,images:1});
   assert.ok(db.journal(scope,"2026-12-22"));
+  assert.equal(db.dreamFor(f.c.bot,scope,"2026-12-22"),"梦到了云。");
+  assert.equal(db.dreamFor("9001",scope,"2026-12-22"),undefined);
   assert.equal(db.journal(scope,"2026-12-23"),undefined);
   go(atTime(17,0,23));
   f.bot.tick(false);

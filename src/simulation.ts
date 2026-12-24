@@ -9,6 +9,7 @@ import { stripName } from "./jokes.ts";
 import { ChatStyle, sceneOf, serious } from "./chat-style.ts";
 import { attitudeOf, hostile } from "./attitude.ts";
 import { displayName } from "./names.ts";
+import { choiceCue, dreamCue } from "./continuity.ts";
 
 type Speaker={name:string; text:string; level:number; habit?:string; yesterday?:string};
 const levels=[[10,0],[28,4],[47,9],[66,18],[86,30],[96,45]];
@@ -60,9 +61,12 @@ export async function simulate(speakers:Speaker[],hour:number,names:string[],now
     const relationship=!together ? bonds.describe(scope,users[0],prompt,at,relaxed && !skip.size && !servings.length) : undefined;
     const groupContext=relaxed ? bonds.groupContext(scope,users,at,false,!together,turn[0].displayName) : undefined;
     const before=life.status(scope,at);
+    const solo=relaxed && !together && !skip.size;
+    const dream=solo ? dreamCue(db,"0",scope,at,prompt,false) : undefined;
     const context={
       name:names[0],scene:"群聊",time:new Date(at).toLocaleString("zh-CN"),mood:0,canSplit:false,
-      groupContext,life:relaxed ? life.describe(scope,at,false,servings.length ? "" : prompt) : undefined,
+      groupContext,life:relaxed && !dream ? life.describe(scope,at,false,servings.length ? "" : prompt) : undefined,
+      dream,choice:solo && !dream ? choiceCue(prompt,[]) : undefined,
       servings:servings.length ? servingHints(servings,users) : undefined,
       together:together || undefined,noMemory:skip.size ? true : undefined,
       speakerRoles:Object.fromEntries(turn.map((_,i)=>[i+1,"普通用户"])),

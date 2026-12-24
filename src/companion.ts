@@ -211,15 +211,15 @@ export class Life {
     const s=this.status(scope,now);
     const topic:Record<string,RegExp>={游戏:/音游|打歌|谱面|全连/,追番:/动画|看番|追番|补番/,美食:/菜单|画草莓/,
       音乐:/听歌|哼歌|老歌/,日常:/贴纸/,休息:/睡得|睡好|困不困|做梦/};
-    const ask=details || /你.*(?:在干嘛|在忙|在做|做了什么|干什么|过得|怎么啦|心情)|^(?:在干嘛|忙啥呢|今天咋样|最近怎么样|说说你的事)/.test(question) ||
+    const ask=details || /你.*(?:在干嘛|在忙|在做|做了什么|干什么|过得|怎么啦|心情)|^(?:现在|最近|今天)?(?:在干嘛|干嘛呢|在做什么|在忙什么|忙什么|忙啥呢|说说你的事)|^(?:今天|最近)(?:咋样|怎么样)/.test(question) ||
       /(?:你|今天|最近).{0,8}(?:趣事|(?:好玩|有趣|好笑|有意思)的?事)/.test(question);
     const share=ask || topic[s.eventTopic]?.test(question);
     const appetite=/你.*(?:吃过|吃饭|吃饱|饿不饿|饿了|吃了|吃的|想吃)|^(?:吃过|吃饭|吃饱|饿不饿|饿了|吃了|想吃)|饱腹/.test(question);
     const dayOff=/早安|晚安|节日|什么日子|快乐|过节/.test(question);
-    return {activity:s.activity, energy:s.sleepy ? "吃饱了有点犯困" : s.energy<35 ? "有点困" : s.energy>70 ? "精神很好":"放松",
+    return {activity:ask ? s.activity : undefined, energy:s.sleepy ? "吃饱了有点犯困" : s.energy<35 ? "有点困" : s.energy>70 ? "精神很好":"放松",
       appetite:s.fullness>=90 ? "很饱了" : s.fullness<40 ? "有点饿"+(ask ? "，想吃"+s.wish : "") : undefined,
       today:share ? s.event : undefined,feeling:share ? s.feeling : undefined,festival:ask || dayOff ? s.festival : undefined,
-      idle:s.boredom>55 ? "有点无聊" : undefined,interest:s.interest,
+      idle:s.boredom>55 ? "有点无聊" : undefined,interest:share ? s.interest : undefined,
       ...(details || appetite ? {wish:s.wish,fullness:s.fullness>=90?"很饱了":s.fullness<40?"有点饿":"还不饿",
         recentMeals:s.timeline.filter(t=>t.kind!=="小事").slice(0,3).map(t=>t.title)} : {}),
       ...(details ? {goal:s.goal,goalMet:s.goalMet} : {})};

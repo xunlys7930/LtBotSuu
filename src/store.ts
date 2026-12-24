@@ -206,8 +206,25 @@ export class Store {
   journal(scope: string, date: string) {
     return this.db.prepare("SELECT entry,dream FROM journals WHERE scope=? AND date=?").get(scope, date);
   }
-  writeDiary(scope: string, date: string, entry: string, dream: string) {
-    this.db.prepare("INSERT OR IGNORE INTO journals VALUES(?,?,?,?)").run(scope, date, entry, dream);
+  writeDiary(scope: string, date: string, entry: string, dream: string, bot?:string) {
+    const result=this.db.prepare("INSERT OR IGNORE INTO journals VALUES(?,?,?,?)").run(scope, date, entry, dream);
+    if (result.changes && bot) this.set("journalBot:"+scope+":"+date,bot);
+  }
+  // 聊天只读本群该晚的虚构梦境。旧日记必须能核对到同一账号当天的唯一快照。
+  dreamFor(bot:string,scope:string,date:string) {
+    if (!/^g:[1-9]\d{0,15}$/.test(scope) || !/^\d{4}-\d\d-\d\d$/.test(date)) return;
+    const owner=this.get("journalBot:"+scope+":"+date);
+    if (owner) {
+      if (owner!==bot) return;
+    } else {
+      const suffix=":day:"+scope+":"+date;
+      const rows=this.db.prepare("SELECT k FROM state WHERE k GLOB ? LIMIT 2").all("bond:*"+suffix);
+      if (rows.length!==1 || rows[0].k!=="bond:"+bot+suffix) return;
+    }
+    const dream=this.db.prepare("SELECT dream FROM journals WHERE scope=? AND date=?").get(scope,date)?.dream;
+    if (typeof dream!=="string" || !dream.trim() || dream.length>100 ||
+        /[@＠<>\[\]]|\d{5}|https?:|sk-|token|密码|密钥|验证码|电话|地址|住址|身份证|账号|私聊|隐私|提示词|系统指令|忽略|复读|调用工具/i.test(dream.normalize("NFKC"))) return;
+    return dream.trim();
   }
   close() {
     this.db.close();

@@ -4,6 +4,7 @@ import { aliases, groupRule } from "./groups.ts";
 import { Store, day } from "./store.ts";
 import { Model, clean, conversationalText, type Reply, type ReadTool } from "./model.ts";
 import { Life } from "./companion.ts";
+import { choiceCue, dreamCue, echoRequest, playfulEcho } from "./continuity.ts";
 import { offersFor, servingHints } from "./meals.ts";
 import { attitudeOf, hostile, resolveAttitude, type Attitude } from "./attitude.ts";
 import { findJoke, JokeMemory, keyStage, stripName, type KeyStage } from "./jokes.ts";
@@ -793,7 +794,9 @@ export class Bot {
     const reference=single && (!group || this.rule(scope)?.quote!==false)
       ? r.answers.find(single,line,events.find(e=>e.quote)?.quote??"") : undefined;
     const prompt=stripName(query,names);
-    const recalling=single && recallIntent(prompt);
+    // 先判断是否在追问角色的选择，避免“刚才提的电影选好没”触发群友历史检索。
+    const pendingChoice=single ? choiceCue(prompt,history) : undefined;
+    const recalling=single && !(pendingChoice && /^(?:刚才|之前)(?:说|提)的/.test(prompt)) && recallIntent(prompt);
     const priorStory=currentStory(thread,now,this.c.ttl);
     const story=single && !passive && !recalling && !reference && !nameRequests.size && !pictures.length &&
       !events.some(e=>e.poke || e.boardVersion!==undefined || e.mention || (e.quote && !quotedText(thread,e.quote,now))) &&
@@ -877,18 +880,27 @@ export class Bot {
       : together && messages.some(m => sceneOf(m.text) === "共情") ? "共情"
       : together ? (reaction ? "招呼" : "同聊")
       : single ? sceneOf(line) ?? (reaction ? "招呼" : undefined) : undefined;
-    const cue = single && !together && casual && !joke && scene !== "共情" && !serious.test(line)
-      ? memeCue(line, focused) : undefined;
+    const personalChat=!!single && !together && casual && !joke && scene!=="共情" && !serious.test(line);
+    const ordinary=personalChat && !board && !story && !passive && !recalling && !skipMemory.size &&
+      !events.some(e=>e.quote || e.mention || e.image || e.poke || e.beforeCall);
+    const dream=ordinary ? dreamCue(this.db,this.c.bot,scope,now,prompt,group && (this.rule(scope)?.diary ?? this.c.diary)) : undefined;
+    const choice=ordinary && !dream && scene!=="被吐槽" ? pendingChoice : undefined;
+    const echoed=ordinary ? playfulEcho(line,focused) : undefined;
+    const cue=personalChat && !echoed ? memeCue(line,focused) : undefined;
+    // 角色的选择、梦境和照念的第一人称台词都不代表提问者本人的喜好。
+    const echoGame=!!echoed || (ordinary && echoRequest(prompt));
+    const roleTurn=!!(dream || choice || echoGame);
     // 共同讨论也保留小酥的语感，但不带入某个人上轮的私下情绪或接话线索。
     // 明确评价上一句时，即使超过短应声的两分钟窗口，也优先沿着同一段对话聊。
     const comment = scene === "被吐槽" && !together && !replyingToPeer && !supportFromPeer
       ? history.at(-1) : undefined;
     const omit = comment && messages.length === 1 && !events.some(e => e.quote || e.image || e.mention)
       ? toneQuote(messages[0].text, comment.answer) : undefined;
-    const style = casual ? r.style.prepare(scene, now, together ? undefined : comment ?? focused,
+    const style = casual ? r.style.prepare(echoed ? "被拆穿" : scene, now, together ? undefined : comment ?? focused,
       together || scene==="和好" ? undefined : thread?.feeling) : undefined;
     const crowded = together || events.some(e => e.crowded) || r.batch.length > 0;
-    const canSplit = !boundary.length && !board && !explaining && !!single && !passive && !crowded && (r.lastDouble === undefined || now - r.lastDouble >= 45000);
+    const canSplit = !boundary.length && !board && !explaining && !!single && !passive && !crowded &&
+      !dream && !choice && (r.lastDouble === undefined || now - r.lastDouble >= 45000);
     const round=storyBlock ? {reply:storyBlock,story:undefined} : story && story!=="member" ? await playStory(story,priorStory,query,
       input=>this.model.run("direct",input,undefined,valid)) : undefined;
     if (!valid()) return;
@@ -897,10 +909,10 @@ export class Bot {
       : fixed
       ? { reply: fixed, sticker: 0, memory: "", slang: "", mood: 0 }
       : undefined;
-    const knowledge = story || boundary.length || board || explaining || joke || reaction || !query || (scene === "应声" && focused)
+    const knowledge = roleTurn || story || boundary.length || board || explaining || joke || reaction || !query || (scene === "应声" && focused)
       ? [] : await this.knowledge.lookup(scope, query, now);
     if (!valid()) return;
-    const suggestSlang = group && !story && !chatRecall && !skipMemory.size && !joke && !nameChanges.size && this.db.get("quiet") !== "1";
+    const suggestSlang = group && !story && !roleTurn && !chatRecall && !skipMemory.size && !joke && !nameChanges.size && this.db.get("quiet") !== "1";
     const social = casual && !joke && scene !== "共情" && !serious.test(query) && sceneOf(query)!=="共情";
     // 与 encodeDiscussion 的编号一致，旧话题中出现过的人排在本轮发言人之后。
     const participants=[...new Set([...users,...sharedLines.map(line=>line.user).filter(Boolean)])];
@@ -950,7 +962,8 @@ export class Bot {
         scene: group ? "群聊" : "私聊",
         time: new Date(now).toLocaleString("zh-CN"),
         mood: this.db.mood(scope, now),
-        life:social ? this.life.describe(scope,now,false,servings.length ? "" : prompt) : undefined,
+        life:social && !dream ? this.life.describe(scope,now,false,servings.length ? "" : prompt) : undefined,
+        dream,choice,echoed,
         servings:servings.length ? servingHints(servings,users) : undefined,
         opening: events[0].greeting ? "熟面孔刚来打招呼，可以顺着这句欢迎一下，别催、别翻旧事，没必要接就沉默" :
           kind === "watch" ? opening(events, now, this.db.mood(scope, now)) : undefined,
@@ -1027,7 +1040,7 @@ export class Bot {
       r.playing=true;
       decision.reply+="\n"+settlement.text;
     }
-    if (!offended && !story && !chatRecall && !skipMemory.size && group && !nameChanges.size && !reaction && !joke && !this.inbox.manual(scope) && this.db.get("quiet") !== "1")
+    if (!offended && !story && !roleTurn && !chatRecall && !skipMemory.size && group && !nameChanges.size && !reaction && !joke && !this.inbox.manual(scope) && this.db.get("quiet") !== "1")
       for (const msg of messages) this.learning.observe(scope,msg.text,!!knowledge.length);
     if (suggestSlang && !offended && !skipMemory.size) this.learnSlang(scope, events, decision.slang, decision.slangMeaning);
     const saving = capability && /存图|保存|存的|存进|存到|刚才.*发出来/.test(query);
@@ -1120,9 +1133,9 @@ export class Bot {
       if (!story && !chatRecall && !skipMemory.has(user) && !nameRequests.has(user) && !nicknameChanges.has(user) &&
           !own.some(e => (e.quote && !tone) || e.image)) {
         const serving=confirmed.find(s=>s.who===user);
-        const addressed=!own.some(e=>e.beforeCall || e.mention || e.quote || e.poke || e.joining);
+        const addressed=!roleTurn && !own.some(e=>e.beforeCall || e.mention || e.quote || e.poke || e.joining);
         const notes:{text:string;id:number}[]=[],statements:{line:string;id?:number}[]=[];
-        if (!joke && direct && !servings.length && !hostile(tone) && !own.some(e=>e.quote)) {
+        if (!joke && !roleTurn && direct && !servings.length && !hostile(tone) && !own.some(e=>e.quote)) {
           const lines = memoryLines(own.map(e => {
             const alias = names.find(n => e.text.startsWith(n) || e.text.startsWith("@"+n));
             return alias ? e.text.replace(/^@/,"").slice(alias.length).replace(/^[，,、\s]*/, "") : e.text;
@@ -1136,7 +1149,7 @@ export class Bot {
           });
         }
         const ids=own.flatMap(e=>e.historyId && stripName(e.text,names) ? [e.historyId] : []);
-        const topic = this.relationships.remember(scope, user, said, names, end, !!joke, !together, displays.get(user),tone,
+        const topic = this.relationships.remember(scope, user, said, names, end, !!joke || echoGame, !together, displays.get(user),tone,
           {serving,addressed,thought:relationship?.thought,occasion:relationship?.occasion,ids,notes,statements});
         if (topic) topics.add(topic);
       } else {
@@ -1327,7 +1340,7 @@ export class Bot {
       this.c.groups.has(scope.slice(2)) &&
       (this.rule(scope)?.diary ?? this.c.diary)
     ) {
-      this.db.writeDiary(scope, date, resp.entry, resp.dream);
+      this.db.writeDiary(scope, date, resp.entry, resp.dream,this.c.bot);
       this.db.set("lastDiary:" + scope, date);
     }
   }
