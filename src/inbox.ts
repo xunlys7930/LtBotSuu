@@ -2,7 +2,8 @@ import type { Bot } from "./bot.ts";
 import type { Event, Send } from "./onebot.ts";
 import { parseContent } from "./onebot.ts";
 import { compress, editSticker, stickers, thumbnail, type Segment } from "./media.ts";
-import { sensitiveArt } from "./drawing.ts";
+import { forChat, sensitiveArt } from "./drawing.ts";
+import { readOriginal } from "./drawing-archive.ts";
 import { clean } from "./model.ts";
 import { day } from "./store.ts";
 import { recallKey } from "./recall.ts";
@@ -30,8 +31,10 @@ type Line = {
   preview?: boolean;
 };
 
-type Artwork = { user: string; label: string; remote: string; saved?: string };
-type Media = { scope: string; ref: string; at: number; artwork?: Artwork };
+type Artwork = { user: string; label: string; file?: string };
+type Media = { scope: string; ref: string; at: number };
+const drawingRows = " FROM drawings d JOIN chat_history h ON h.id=d.id " +
+  "WHERE h.bot=? AND h.scope=? AND h.origin='bot' AND h.preview=0 ";
 // 展示用的消息和模型上下文分开。图片只用会话和序号按需读取。
 export class Inbox {
   private bot: Bot;
@@ -157,8 +160,9 @@ export class Inbox {
       valid.map(()=>"?").join(",")+")").run(accepted?1:-1,this.account,...valid);
   }
   forget(scope:string,user:string) {
-    for (const [id, item] of this.media)
-      if (item.scope === scope && item.artwork?.user === user) this.media.delete(id);
+    const removed = this.db.prepare("DELETE FROM drawings WHERE who=? AND id IN " +
+      "(SELECT id FROM chat_history WHERE bot=? AND scope=?) RETURNING id").all(user,this.account,scope);
+    for (const row of removed) this.media.delete(Number(row.id));
     this.bot.db.set(recallKey(this.account,scope,user),this.bot.now());
     this.db.prepare("UPDATE chat_history SET recall=-1 WHERE bot=? AND scope=? AND author=?")
       .run(this.account,scope,user);
@@ -255,9 +259,9 @@ export class Inbox {
     for (const [id, item] of this.media) if (item.scope === scope) this.media.delete(id);
   }
   private line(row: Record<string, unknown>, archive = false): Line {
-    const id = Number(row.id),
-      image = !archive && this.media.has(id);
-    const text = String(row.body);
+    const id = Number(row.id), text = String(row.body);
+    const image = !archive && (this.media.has(id) || (row.origin === "bot" && text.endsWith("[图片]") &&
+      !!this.drawing(String(row.scope), id)?.file));
     return {
       id,
       scope: String(row.scope),
@@ -433,41 +437,66 @@ export class Inbox {
   async picture(scope: string, id: number) {
     this.prune();
     const item = this.media.get(id);
-    if (!item || item.scope !== scope) return;
+    if (!item) {
+      const bytes = await this.original(scope, id);
+      const image = bytes && await forChat(bytes).catch(() => undefined);
+      if (image && this.drawing(scope, id))
+        return "data:image/jpeg;base64," + image;
+      return;
+    }
+    if (item.scope !== scope) return;
     const url = item.ref.startsWith("data:") ? item.ref : await thumbnail(item.ref);
     if (this.allowed(scope) && this.media.get(id) === item) return url;
   }
-  // 面板用本机行号，QQ 用实际送达的消息号。没引用时只认本人在本会话最近一张。
+  // 只读已确认送达的作品。精确引用可跨重启，省略引用时只找本人半小时内的作品。
   drawing(scope: string, ref: number | string, user?: string) {
-    this.prune();
-    for (const [id, item] of [...this.media].reverse()) {
-      const a = item.artwork;
-      if (item.scope === scope && a && (typeof ref === "number" ? id === ref : ref ? a.remote === ref : a.user === user))
-        return { id, label: a.label, saved: a.saved };
-    }
+    if (this.bot.stopped || this.bot.c.dry || !this.allowed(scope)) return;
+    const exact = typeof ref === "number" ? "d.id=?" : ref ? "h.remote=?" : undefined;
+    if (!exact && !user) return;
+    const row = this.db.prepare("SELECT d.*" + drawingRows + "AND " +
+      (exact ?? "d.who=? AND h.time>? ORDER BY d.id DESC LIMIT 1"))
+      .get(this.account, scope, ...(exact ? [ref] : [user!, this.bot.now() - 1800000]));
+    if (!row) return;
+    const id = Number(row.id), cached = this.media.get(id);
+    if (!row.file && (!cached || cached.at <= this.bot.now() - 1800000)) return;
+    return { id, label: String(row.label), file: row.file ? String(row.file) : undefined,
+      saved: row.saved ? String(row.saved) : undefined, automatic: row.automatic === 1 };
   }
-  async saveDrawing(scope: string, id: number, name: string, valid: () => boolean) {
-    this.prune();
-    const item = this.media.get(id), a = item?.artwork;
-    if (!item || item.scope !== scope || !a || !this.allowed(scope) || this.bot.c.dry ||
-        !item.ref.startsWith("data:image/jpeg;base64,") || !valid())
-      throw Error("当前会话没有这张可收藏的画");
+  album(scope: string, before = Number.MAX_SAFE_INTEGER) {
+    if (this.bot.c.dry || !this.allowed(scope) || !Number.isSafeInteger(before) || before <= 0)
+      throw Error("请检查会话和画册页码");
+    const rows = this.db.prepare("SELECT d.id,d.label,d.saved,d.automatic,h.time" + drawingRows +
+      "AND d.file IS NOT NULL AND d.id<? ORDER BY d.id DESC LIMIT 13").all(this.account, scope, before);
+    return { items: rows.slice(0,12), more: rows.length > 12 };
+  }
+  async original(scope: string, id: number) {
+    const source = this.drawing(scope, id);
+    if (!source?.file) return;
+    const data = await readOriginal(this.bot.db.drawingsDir, source.file);
+    if (data && this.drawing(scope,id)?.file === source.file) return data;
+  }
+  async saveDrawing(scope: string, id: number, name: string, valid: () => boolean, automatic = false) {
+    const a = this.drawing(scope, id);
+    if (!a || !valid()) throw Error("当前会话没有这张可收藏的画");
     if (a.saved) return a.saved;
     const label = name.trim() || a.label;
     if (sensitiveArt.test(label.normalize("NFKC"))) throw Error("请检查表情名称，避免隐私信息");
-    await editSticker(this.bot.artDir, label, item.ref.split(",")[1],
-      () => !this.bot.stopped && valid() && !!this.drawing(scope, id) && !a.saved);
-    a.saved = label;
+    const url = await this.picture(scope, id);
+    if (!url?.startsWith("data:image/jpeg;base64,")) throw Error("请检查原图是否还在画册中");
+    const image = url.split(",")[1];
+    await editSticker(this.bot.artDir, label, image, () => {
+      const current = this.drawing(scope, id);
+      return !!current && !current.saved && valid() &&
+        (!automatic || !this.bot.art.some(item => item.seg.data.file === "base64://" + image));
+    });
+    this.db.prepare("UPDATE drawings SET saved=?,automatic=? WHERE id=?").run(label,Number(automatic),id);
     this.bot.art = stickers(this.bot.artDir);
     return label;
   }
   stickerRemoved(filename: string) {
-    for (const item of this.media.values()) {
-      const a = item.artwork;
-      if (a?.saved && filename === a.saved + ".jpeg") delete a.saved;
-    }
+    this.db.prepare("UPDATE drawings SET saved=NULL,automatic=0 WHERE saved||'.jpeg'=?").run(filename);
   }
-  async deliver(scope: string, parts: Segment[], from: "me" | "bot", drawing?: Pick<Artwork, "user" | "label">) {
+  async deliver(scope: string, parts: Segment[], from: "me" | "bot", drawing?: Artwork) {
     if (this.bot.stopped || !this.allowed(scope) || this.manual(scope) !== (from === "me")) return;
     if (parts.some((part, i) => part.type !== "image" && part.type !== "text" &&
         !(part.type === "reply" && i === 0 && parts.length > 1 && from === "bot" &&
@@ -491,9 +520,9 @@ export class Inbox {
       this.bot.now(),
       this.bot.c.dry,
     );
-    const item = id && this.media.get(id);
-    if (item && drawing && from === "bot" && !this.bot.c.dry)
-      item.artwork = { ...drawing, remote: result };
+    if (id && image && drawing && from === "bot" && !this.bot.c.dry)
+      this.db.prepare("INSERT INTO drawings(id,who,file,label) VALUES(?,?,?,?)")
+        .run(id, drawing.user, drawing.file ?? null, drawing.label);
     return result;
   }
   async post(scope: string, input: { text?: unknown; image?: unknown; sticker?: unknown }) {

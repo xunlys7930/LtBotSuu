@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { start } from "./app.ts";
 import { settings, errorText } from "./settings.ts";
-import { gallery, editSticker, stickers } from "./media.ts";
+import { compress, gallery, editSticker, stickers } from "./media.ts";
 import { openNapCat } from "./napcat-web.ts";
 import { imageData } from "./inbox.ts";
 import { KnowledgeError } from "./knowledge.ts";
@@ -378,11 +378,28 @@ export async function panel(
             fetchingHistory = false;
           }
         }
+        if (action === "album") {
+          const page = inbox.album(scope, input.before);
+          const items = [];
+          for (const row of page.items) {
+            if (bot.stopped || res.destroyed || version !== input.version || !inbox.allowed(scope))
+              return json(409, { error: "配置已更新，请重新打开画册" });
+            const bytes = await inbox.original(scope, Number(row.id));
+            const thumbnail = bytes && await compress(bytes, 280).catch(() => undefined);
+            if (inbox.drawing(scope, Number(row.id))) items.push({ ...row, thumbnail });
+          }
+          return json(200, { items, more: page.more });
+        }
         if (action === "picture") {
-          const url = await inbox.picture(scope, input.id);
+          if (!Number.isSafeInteger(input.id)) return json(400, { error: "图片编号无效" });
+          const full = input.original === true;
+          const bytes = full ? await inbox.original(scope, input.id) : undefined;
+          const url = full ? bytes && imageData({ type: "image", data: { file: "base64://" + bytes.toString("base64") } })
+            : await inbox.picture(scope, input.id);
           if (!url || bot.stopped) return json(404, { error: "图片已失效或无法读取" });
           const drawing = inbox.drawing(scope, input.id);
-          return json(200, { url, drawing: drawing && { label: drawing.label, saved: drawing.saved } });
+          return json(200, { url, drawing: drawing && { label: drawing.label, saved: drawing.saved,
+            archived: !!drawing.file, automatic: drawing.automatic } });
         }
         if (action === "saveDrawing") {
           if (!Number.isSafeInteger(input.id) || typeof input.name !== "string" || !input.name.trim() ||
@@ -390,7 +407,7 @@ export async function panel(
             return json(400, { error: "请检查图片和表情名称" });
           const saved = await inbox.saveDrawing(scope, input.id, input.name,
             () => app?.bot === bot && input.version === version && !busy && !res.destroyed);
-          return json(200, { saved });
+          return json(200, inbox.drawing(scope,input.id)?.automatic ? { saved, automatic:true } : { saved });
         }
         if (action === "art") {
           const items = bot.art.filter((a) => a.seg.type === "image");

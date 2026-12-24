@@ -1,13 +1,15 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import sharp from "sharp";
-import { artLine, drawingPlan, drawingSubject, imagePrompt, stickerRequest, wantsDrawing } from "../src/drawing.ts";
+import { artLine, drawingPlan, drawingPrivacy, drawingSubject, imagePrompt, stickerRequest, wantsDrawing } from "../src/drawing.ts";
+import { stickers } from "../src/media.ts";
 import { groupRule, parseRules } from "../src/groups.ts";
 import { Store } from "../src/store.ts";
 import { at, dm, fake, group, reply, say, settings, temp, until } from "./fake.ts";
 
-const plan = { draw: true, scene: "水彩，一只橘猫抱着冻梨，尾巴悄悄勾住第二个梨。", format: "sticker", opening: "想好尾巴要怎么画了",
+const plan = { draw: true, stickerCandidate: false, scene: "水彩，一只橘猫抱着冻梨，尾巴悄悄勾住第二个梨。", format: "sticker", opening: "想好尾巴要怎么画了",
   label: "猫猫护食", reply: "看尾巴，第二颗它也想要" };
 const ask = (q: string, user = 1111, room = 10) => group([at, say(q)], room, user);
 const save = (id: number, user = 7777, room = 10, label = "") =>
@@ -182,8 +184,178 @@ test("同一密钥先优化再出图，隔离个人资料，按确认的 QQ 消�
   assert.equal(f.sent.at(-1).params.message.at(-1).data.file, msg[2].data.file);
 });
 
+test("只把合适的成图加入共用表情库，自动收藏与原图、手动移出和重新收藏各自独立", async t => {
+  const f = await painter(t);
+  f.image.plan = { ...plan, stickerCandidate: true, format: "square" };
+  f.image.review = { collect: true, label: "护食猫" };
+  f.push(ask("画一只生怕冻梨被抢的橘猫")); await f.idle();
+  const a = f.bot.inbox.drawing("g:10", "1001")!;
+  assert.ok(a.file);
+  assert.match(a.file, /^2026-12-22\/120000-猫猫护食-.*\.png$/);
+  const original = readFileSync(join(f.dir, "drawings", a.file));
+  assert.equal(original.toString("base64"), (f.image.response as any).data[0].b64_json);
+  assert.equal(f.requests.length, 2);
+  const review = f.requests[1];
+  assert.deepEqual(review.context, { labels: [] });
+  assert.equal(review.data.store, false);
+  assert.equal(review.data.text.format.schema.properties.collect.type, "boolean");
+  assert.doesNotMatch(JSON.stringify(review.context), /冻梨|1111|drawingRequest|history/);
+  const thumb = review.data.input[0].content[1];
+  assert.equal(thumb.detail, "low");
+  assert.match(thumb.image_url, /^data:image\/jpeg;base64,/);
+  assert.equal(f.imageRequests.length, 1);
+  assert.equal(f.bot.db.count(f.bot.now()), 3);
+  assert.equal(f.bot.db.imageCount(f.bot.now()), 1);
+  assert.equal(f.sent.length, 1);
+  assert.equal(a.saved, "护食猫");
+  assert.equal(a.automatic, true);
+  assert.equal(f.bot.art[0].label, "护食猫");
+  assert.equal(f.bot.art[0].seg.data.file, f.sent[0].params.message.at(-1).data.file);
+  f.advance(1000);
+  f.push(ask("画个护梨的猫咪")); await f.idle();
+  assert.equal(f.bot.art.length, 1);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 2);
+  assert.equal(f.bot.inbox.album("g:20").items.length, 0);
+  f.advance(1800001);
+  assert.deepEqual(await f.bot.inbox.original("g:10", a.id), original);
+  assert.equal(await f.bot.inbox.original("g:20", a.id), undefined);
+  assert.ok((await f.bot.inbox.picture("g:10", a.id))?.startsWith("data:image/jpeg;base64,"));
+  assert.equal(f.bot.inbox.drawing("g:10", "", "1111"), undefined);
+  f.push(save(1001)); await f.idle();
+  assert.match(text(f), /已经存过/);
+  assert.equal(f.bot.art.length, 1);
+  f.bot.forget("g:10", "1111");
+  assert.equal(f.bot.inbox.drawing("g:10", a.id), undefined);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 0);
+});
+
+test("不合适的候选、无效标签和无意收藏的普通插画只进画册，不重复生图", async t => {
+  const f = await painter(t);
+  f.image.plan = { ...plan, stickerCandidate: true };
+  f.push(ask("画一张猫猫表情包")); await f.idle();
+  f.advance(1000);
+  f.image.review = { collect: true, label: "../x" };
+  f.push(ask("画只不高兴的猫")); await f.idle();
+  f.advance(1000);
+  f.image.plan = { ...plan, format: "landscape" };
+  f.image.review = { collect: true, label: "好想吃" };
+  f.push(ask("画一个果园全景")); await f.idle();
+  assert.equal(f.bot.art.length, 0);
+  assert.equal(f.requests.length, 5);
+  assert.equal(f.imageRequests.length, 3);
+  assert.equal(f.sent.length, 3);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 3);
+  assert.equal(readdirSync(join(f.dir,"drawings","2026-12-22")).length, 3);
+  f.bot.inbox.clear("g:10");
+  assert.equal(f.bot.inbox.album("g:10").items.length, 0);
+  assert.equal(f.bot.db.db.prepare("SELECT count(*) AS n FROM drawings").get()!.n, 0);
+  assert.equal(readdirSync(join(f.dir,"drawings","2026-12-22")).length, 3);
+});
+
+test("私聊、拒绝收藏、关掉挑选或看图都不自动入库，拒绝留存不写原图", async t => {
+  const f = await painter(t);
+  f.image.plan = { ...plan, stickerCandidate: true };
+  f.image.review = { collect: true, label: "委屈猫" };
+  f.push(dm("画一只小橘猫")); await f.idle();
+  f.advance(1000); f.push(ask("画只橘猫，别存成表情包")); await f.idle();
+  for (const message of ["画只橘猫，不要保存", "画只橘猫，别记住"]) {
+    f.advance(1000); f.push(ask(message)); await f.idle();
+  }
+  assert.equal(f.bot.inbox.album("p:7777").items.length, 1);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 1);
+  assert.equal(readdirSync(join(f.dir,"drawings","2026-12-22")).length, 2);
+  for (const patch of [{ autoStickers: false }, { autoStickers: true, vision: false }]) {
+    f.bot.update({ ...f.c, ...patch });
+    f.advance(1000); f.push(ask("画只委屈的猫")); await f.idle();
+  }
+  assert.equal(f.requests.length, 6);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 3);
+  assert.equal(f.bot.art.length, 0);
+});
+
+test("不要留原图和不要加表情是不同要求，普通的构图排除项不影响归档", () => {
+  for (const q of ["画个猫猫，别保存", "画个小狗，不存图", "不要把这张画存下来", "不要自动保存原图"])
+    assert.deepEqual(drawingPrivacy(q), { archive: false, share: false }, q);
+  for (const q of ["画个猫猫，别存成表情包", "不要收进表情库", "不要保存为表情", "只供私用", "不收藏"])
+    assert.deepEqual(drawingPrivacy(q), { archive: true, share: false }, q);
+  assert.deepEqual(drawingPrivacy("画一只招手的猫，别加入多余文字"), { archive:true, share:true });
+});
+
+test("图库已满和额度仅够出图时跳过复核，不丢原图、不挤走原表情", async t => {
+  const f = await painter(t);
+  f.image.plan = { ...plan, stickerCandidate: true };
+  f.image.review = { collect: true, label: "橘猫假笑" };
+  f.bot.update({ ...f.c, limit: 2 });
+  f.push(ask("画只橘猫假笑")); await f.idle();
+  assert.equal(f.bot.db.count(f.bot.now()), 2);
+  assert.equal(f.bot.art.length, 0);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 1);
+  f.bot.update({ ...f.c, limit: 100 });
+  const png = Buffer.from(await jpeg(), "base64");
+  for (let i = 0; i < 32; i++) writeFileSync(join(f.bot.artDir,"原有" + i + ".png"), png);
+  f.bot.art = stickers(f.bot.artDir);
+  f.advance(2000);
+  f.push(ask("画只微笑的猫")); await f.idle();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.bot.art.length, 32);
+  assert.ok(f.bot.art.every(item => item.label.startsWith("原有")));
+  assert.equal(f.bot.inbox.album("g:10").items.length, 2);
+  assert.equal(f.sent.length, 2);
+});
+
+test("筛选途中暂停或关闭挑选，旧的判断不再写入表情库", async t => {
+  const f = await painter(t);
+  f.image.plan = { ...plan, stickerCandidate: true };
+  f.image.review = { collect: true, label: "猫猫拒绝" };
+  f.image.reviewWait = 300;
+  f.push(ask("画一只拼命摇头的猫"));
+  await until(() => f.requests.length === 2);
+  f.bot.setPaused(true); f.bot.setPaused(false);
+  await f.idle();
+  f.advance(2000);
+  f.push(ask("画一只捂眼的猫"));
+  await until(() => f.requests.length === 4);
+  f.bot.update({ ...f.c, autoStickers: false });
+  await f.idle();
+  assert.equal(f.bot.art.length, 0);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 2);
+  assert.equal(f.sent.length, 2);
+});
+
+test("存档目录不可写仍发画，短期缓存仍能手动收藏", async t => {
+  const f = await painter(t);
+  writeFileSync(join(f.dir, "drawings"), "占用路径");
+  f.push(ask("画颗梨")); await f.idle();
+  assert.equal(f.sent.at(-1).params.message.at(-1).type, "image");
+  assert.equal(f.bot.inbox.album("g:10").items.length, 0);
+  const art = f.bot.inbox.drawing("g:10","1001")!;
+  assert.equal(art.file, undefined);
+  f.advance(1000); f.push(save(1001)); await f.idle();
+  assert.equal(f.bot.art.length, 1);
+});
+
+test("候选复核慢时先发图，手动收藏优先，后台不会覆盖或再发消息", async t => {
+  const f = await painter(t);
+  f.image.plan = { ...plan, stickerCandidate: true };
+  f.image.review = { collect: true, label: "嘟嘴猫" };
+  f.image.reviewWait = 250;
+  f.push(ask("画一只嘟嘴的小猫"));
+  await until(() => f.requests.length === 2);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.bot.getRoom("g:10").painting, undefined);
+  const id = f.bot.inbox.drawing("g:10", "1001")!.id;
+  await f.bot.inbox.saveDrawing("g:10", id, "自己命名", () => true);
+  await f.idle();
+  assert.deepEqual(f.bot.art.map(x => x.label), ["自己命名"]);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.bot.inbox.drawing("g:10", id)?.automatic, false);
+});
+
 test("同轮参考图仅给提示词优化，引用的非手绘和未送达的结果都不能收藏", async t => {
   const f = await painter(t), real = fetch, src = "https://gchat.qpic.cn/fictional";
+  f.image.plan = { ...plan, stickerCandidate: true };
+  f.image.review = { collect: true, label: "橘猫撒娇" };
   const ref = await jpeg();
   t.mock.method(globalThis, "fetch", (url: URL | string, init: RequestInit) =>
     String(url) === src ? new Response(new Uint8Array(Buffer.from(ref, "base64"))) : real(url, init));
@@ -202,6 +374,9 @@ test("同轮参考图仅给提示词优化，引用的非手绘和未送达的�
   assert.equal(f.imageRequests.length, 2);
   assert.equal(f.bot.inbox.drawing("g:10", "1003"), undefined);
   assert.equal(f.bot.inbox.drawing("g:10", "", "2222"), undefined);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.bot.inbox.album("g:10").items.length, 1);
+  assert.equal(readdirSync(join(f.dir, "drawings", "2026-12-22")).length, 2);
 });
 
 test("能力追问后本人能直接约画，改口只取本人的内容，普通群聊不因同话题而合并出图", async t => {
@@ -315,7 +490,7 @@ test("出图途中暂停、接管、断线、遗忘或移除群，旧结果都�
   }
 });
 
-test("不同会话分别出图，白名单私聊能收藏本人最近一张，错误引用、跨群、过期均不回退", async t => {
+test("私聊能收藏本人最近一张，跨群和错误引用不回退，过期后仍可精确找回原图", async t => {
   const f = await painter(t);
   f.image.plan = { ...plan, format: "portrait" };
   f.push(dm("帮我画一只猫")); await f.idle();
@@ -333,8 +508,9 @@ test("不同会话分别出图，白名单私聊能收藏本人最近一张，�
   f.advance(1000); f.push(dm("把刚才那张存成表情包")); await f.idle();
   assert.equal(f.bot.art[0].label, plan.label);
   f.advance(1800000);
-  assert.equal(f.bot.inbox.drawing("p:7777", entry.id), undefined);
-  await assert.rejects(f.bot.inbox.saveDrawing("p:7777", entry.id, "失效", () => true));
+  assert.equal(f.bot.inbox.drawing("p:7777", "", "7777"), undefined);
+  assert.equal(f.bot.inbox.drawing("p:7777", entry.id)?.saved, plan.label);
+  assert.ok(await f.bot.inbox.original("p:7777", entry.id));
 });
 
 test("生图额度原子计数，重启和跨日遵循总额、停用时间及单独上限", t => {

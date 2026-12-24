@@ -310,7 +310,8 @@ function render(target = {}) {
         "手绘与表情包",
         input("生图模型 ID", "OPENAI_IMAGE_MODEL", "text", "与聊天共用 OpenAI 密钥。可换用 gpt-image-2.6-flare。", "required") +
           num("IMAGE_DAILY_LIMIT", "每日生图上限 · 张", 0, 1000,
-            '今天已请求 <b id="imagesUsed"></b> 张。填 0 关闭。每张通常用一次对话和一次生图，预览不出图。'),
+            '今天已请求 <b id="imagesUsed"></b> 张。填 0 关闭。原图按日期保存在 data/drawings，已送达的作品可在「消息 → 画册」查看。') +
+          flag("AUTO_COLLECT_STICKERS", "自动挑选表情包", "开启图片识别后，群聊候选画作会额外用一次看图请求。适合接话的作品加入共用表情库，私聊和带参考图的作品只存原图。"),
       ) +
       section(
         "群聊默认行为",

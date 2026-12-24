@@ -10,8 +10,9 @@ import { attitudeOf, hostile, resolveAttitude, type Attitude } from "./attitude.
 import { findJoke, JokeMemory, keyStage, stripName, type KeyStage } from "./jokes.ts";
 import { ChatStyle, memeCue, nextFeeling, sceneOf, serious, toneQuote, type Feeling } from "./chat-style.ts";
 import { decode, type Event, type Send } from "./onebot.ts";
-import { stickerDir, stickers, conversationImages, type Segment } from "./media.ts";
-import { artLine, drawingProgress, drawingSubject, generateImage, sensitiveArt, stickerRequest, stopDrawing, wantsDrawing } from "./drawing.ts";
+import { compress, stickerDir, stickers, conversationImages, type Segment } from "./media.ts";
+import { artLine, drawingPrivacy, drawingProgress, drawingSubject, generateImage, sensitiveArt, stickerRequest, stopDrawing, wantsDrawing } from "./drawing.ts";
+import { archiveOriginal } from "./drawing-archive.ts";
 import { Inbox } from "./inbox.ts";
 import { recallChat, recallIntent } from "./recall.ts";
 import { Reactions } from "./reactions.ts";
@@ -623,27 +624,56 @@ export class Bot {
       enabled: !c.dry && this.rule(scope)?.drawing !== false && c.imageLimit > 0 && now < c.stop &&
         this.db.imageCount(now) < c.imageLimit,
       busy: !!this.rooms.get(scope)?.painting,
+      autoStickers: scope.startsWith("g:") && c.autoStickers && (this.rule(scope)?.vision ?? c.vision) && !c.dry,
     };
+  }
+  // 只看已送达作品的小图。不带约画原话、参考图、成员信息或聊天历史，不占用会话的画笔。
+  private async reviewDrawing(scope: string, r: Room, id: number, image: string) {
+    const revision = r.revision, key = this.c.key, model = this.c.model;
+    const valid = () => {
+      if (this.stopped || this.paused() || r.revision !== revision || this.inbox.manual(scope) ||
+          this.c.key !== key || this.c.model !== model || !this.c.imageLimit || this.now() >= this.c.stop ||
+          !this.drawingStatus(scope).autoStickers || this.art.length >= 32) return false;
+      const entry = this.inbox.drawing(scope, id);
+      return !!entry && !entry.saved;
+    };
+    if (!valid() || this.art.some(item => item.seg.data.file === "base64://" + image)) return;
+    const thumbnail = await compress(Buffer.from(image,"base64"), 256);
+    if (!thumbnail || !valid()) return;
+    const labels = this.art.map(item => item.label).filter(s => /^[\p{Script=Han}]{2,12}$/u.test(s) && !sensitiveArt.test(s));
+    const choice = await this.model.run("curate", { labels }, thumbnail, valid);
+    if (!choice?.collectAs || !valid() || this.art.some(item => item.label === choice.collectAs)) return;
+    try {
+      await this.inbox.saveDrawing(scope, id, choice.collectAs, valid, true);
+    } catch {
+      // 手动收藏、重名、满库或权限变化都不影响原画和消息。
+      if (valid()) console.warn("手绘表情未入库，原图不受影响");
+    }
   }
   private async artTurn(scope: string, r: Room, user: string, events: Incoming[], request: string,
     save: string | undefined, pictures: (string | undefined)[], valid: () => boolean) {
     const c = this.c, group = scope.startsWith("g:"), rule = this.rule(scope);
     const quote = events.find(e => e.quote)?.quote ?? "";
     const source = events.find(e => e.text && e.artCall) ?? events[0];
-    const remember = !noMemory.test(request);
+    const privacy = drawingPrivacy(request);
+    const remember = !noMemory.test(request) && privacy.archive;
     const message = (line: string) => {
       const parts: Segment[] = [];
       if (group) parts.push({ type: "reply", data: { id: source.id.split(":").at(-1)! } });
       if (line) parts.push(text(line));
       return parts;
     };
-    const respond = async (line: string, art?: { image: string; label: string }, active = valid) => {
+    const respond = async (line: string, art?: { image: string; label: string; file?: string; candidate?: boolean }, active = valid) => {
       if (!active()) return;
       const parts = message(line);
       if (art) parts.push({ type: "image", data: { file: "base64://" + art.image } });
-      const id = art ? await this.inbox.deliver(scope, parts, "bot", remember ? { user, label: art.label } : undefined)
+      const id = art ? await this.inbox.deliver(scope, parts, "bot", remember ? { user, label: art.label, file: art.file } : undefined)
         : await this.send(scope, parts);
       if (!id || !active()) return;
+      if (art?.file && art.candidate && group && !pictures.length && privacy.share && this.drawingStatus(scope).autoStickers) {
+        const entry = this.inbox.drawing(scope, id);
+        if (entry?.file === art.file) this.track(this.reviewDrawing(scope, r, entry.id, art.image));
+      }
       const end = this.now();
       this.inbox.markRecall(events.map(e => e.historyId), false);
       r.next = end + (rule?.cooldown ?? c.cooldown);
@@ -663,7 +693,7 @@ export class Bot {
       if (group && rule?.quote !== false) r.awaiting.set(user, end + c.ttl);
     };
     if (save !== undefined) {
-      if (this.roleOf(user) === "普通用户") return respond("你可以在 QQ 里收藏这张图呀。我的共用表情库得由主人或管理员来加");
+      if (this.roleOf(user) === "普通用户") return respond("你可以在 QQ 里收藏这张图呀。指定加入我的共用表情库得请主人或管理员来");
       const entry = this.inbox.drawing(scope, quote, user);
       if (!entry || (quote && rule?.quote === false))
         return respond("没找到那张画，引用我刚发的手绘图再说「存成表情包」吧");
@@ -722,8 +752,12 @@ export class Bot {
       });
       this.track(image.then(async resultImage => {
         if (!active() || !resultImage) return;
-        if (resultImage.image)
-          await respond(result.reply || "画好啦", { image: resultImage.image, label: plan.label }, active);
+        if (resultImage.image) {
+          const file = remember && resultImage.original
+            ? archiveOriginal(this.db.drawingsDir, this.now(), plan.label, resultImage.original) : undefined;
+          await respond(result.reply || "画好啦", { image: resultImage.image, label: plan.label,
+            file, candidate: plan.stickerCandidate }, active);
+        }
         else await respond(resultImage.error || "这次没画成……", undefined, active);
       }).finally(done));
       dispatched = true;

@@ -20,6 +20,7 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
         <div class="tools">
           <button id="pickArt" aria-label="表情包" title="表情包">${icon("smile")}</button>
           <button id="pickPhoto" aria-label="发送图片" title="选择图片，限 2 MiB">${icon("photo")}</button>
+          <button id="openAlbum" aria-label="画册" title="查看当前会话的手绘作品">画册</button>
           <input type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif">
           <small id="delivery"></small>
         </div>
@@ -88,6 +89,8 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
     const enabled = manual && !pending && (data?.connected || data?.dry);
     hold.disabled = pending || !room;
     $("#history").disabled = pending || !room;
+    $("#openAlbum").disabled = pending || !room;
+    $("#openAlbum").hidden = !!data?.dry;
     hold.textContent = manual ? "结束接管" : "接管会话";
     hold.classList.toggle("held", manual);
     box.disabled = !room || pending;
@@ -111,7 +114,8 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
     const name = form.querySelector("input"), submit = form.querySelector("button");
     const hint = form.querySelector("small");
     name.value = drawing.label;
-    const help = "表情库由所有群聊和私聊共用，保存后可在角色设定中移出。";
+    const help = (drawing.archived ? "原图已存入画册。" : "原图存档失败，当前只能从缓存收藏。") +
+      "表情库由所有群聊和私聊共用。";
     hint.textContent = help;
     name.oninput = () => {
       hint.textContent = help;
@@ -120,8 +124,8 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
     function stored(label) {
       name.value = label;
       name.disabled = submit.disabled = true;
-      submit.textContent = "已收藏";
-      hint.textContent = "已存入共用表情库，可在聊天时选用。";
+      submit.textContent = drawing.automatic ? "已自动收藏" : "已收藏";
+      hint.textContent = "已存入共用表情库，可在「角色设定」中移出。" + (drawing.archived ? "移出后原图仍在画册。" : "");
     }
     if (drawing.saved) stored(drawing.saved);
     form.onsubmit = async (event) => {
@@ -131,6 +135,7 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
       try {
         const result = await request("saveDrawing", { scope, id, name: name.value.trim(), dry: false });
         drawing.saved = result.saved;
+        drawing.automatic = result.automatic;
         stored(result.saved);
       } catch (err) {
         hint.textContent = friendly(err);
@@ -140,6 +145,97 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
     };
     d.append(form);
   }
+  function photoDialog() {
+    const d = document.querySelector("#dialog");
+    d.classList.add("drawing-dialog");
+    d.onclose = () => {
+      d.classList.remove("drawing-dialog", "album-dialog");
+      d.replaceChildren();
+      d.onclose = null;
+    };
+    return d;
+  }
+  function showPhoto(url, drawing, scope, id, back) {
+    const d = photoDialog();
+    d.classList.remove("album-dialog");
+    d.innerHTML = '<div class="modalHead"><h3></h3><button aria-label="关闭">' + icon("close") +
+      '</button></div><img class="full-photo" alt="消息图片">';
+    const title = d.querySelector("h3"), img = d.querySelector("img");
+    title.textContent = drawing?.label || "图片";
+    img.src = url;
+    img.alt = drawing?.label || "消息图片";
+    d.querySelector("button").onclick = () => d.close();
+    if (back) {
+      const returnButton = document.createElement("button");
+      returnButton.innerHTML = icon("back") + "画册";
+      returnButton.onclick = back;
+      title.before(returnButton);
+    }
+    if (drawing?.archived) {
+      const download = document.createElement("a");
+      download.className = "download-art";
+      download.textContent = "下载原图";
+      download.download = drawing.label + "." + (url.match(/^data:image\/(png|webp);/)?.[1] || "jpg");
+      download.href = url;
+      img.after(download);
+    }
+    if (drawing) drawingForm(d, drawing, scope, id);
+    if (!d.open) d.showModal();
+    d.scrollTop = 0;
+    d.querySelector("button").focus();
+  }
+  async function openDrawing(button, scope, id, back) {
+    button.disabled = true;
+    try {
+      const result = await request("picture", { scope, id, original: true });
+      if (!disposed && button.isConnected && scope === current)
+        showPhoto(result.url, result.drawing, scope, id, back);
+    } catch (err) {
+      if (button.isConnected) toast(friendly(err));
+    } finally { button.disabled = false; }
+  }
+  $("#openAlbum").onclick = () => {
+    hideTray();
+    const scope = current, d = photoDialog(), pages = [undefined];
+    async function showPage() {
+      d.classList.add("album-dialog");
+      d.innerHTML = '<div class="modalHead"><h3>画册</h3><button aria-label="关闭">' + icon("close") +
+        '</button></div><p class="album-caption"></p><div class="album-grid"></div><div class="album-nav"></div>';
+      const grid = d.querySelector(".album-grid"), caption = d.querySelector(".album-caption");
+      caption.textContent = "正在翻开画册…";
+      d.querySelector("button").onclick = () => d.close();
+      if (!d.open) d.showModal();
+      d.scrollTop = 0;
+      try {
+        const { items, more } = await request("album", { scope, before: pages.at(-1) });
+        if (disposed || !grid.isConnected || scope !== current) return;
+        caption.textContent = items.length ? "当前会话的手绘作品，点开可下载原图或收藏表情。" :
+          "这个会话还没有作品。画好并发出的图会出现在这里。";
+        for (const art of items) {
+          const item = document.createElement("button");
+          item.innerHTML = '<img alt=""><b></b><small></small>';
+          const img = item.querySelector("img");
+          if (art.thumbnail) img.src = art.thumbnail;
+          else { img.alt = "未找到原图"; item.disabled = true; }
+          item.querySelector("b").textContent = art.label;
+          const state = art.automatic ? "自动收藏" : art.saved ? "已收藏" : "";
+          item.querySelector("small").textContent = new Date(art.time).toLocaleDateString("zh-CN",
+            { month: "numeric", day: "numeric" }) + (state ? " · " + state : "");
+          item.onclick = () => openDrawing(item, scope, art.id, showPage);
+          grid.append(item);
+        }
+        const turn = (name, move) => {
+          const b = document.createElement("button");
+          b.textContent = name;
+          b.onclick = () => { move(); showPage(); };
+          d.querySelector(".album-nav").append(b);
+        };
+        if (pages.length > 1) turn("上一页", () => pages.pop());
+        if (more && items.length) turn("更早作品", () => pages.push(items.at(-1).id));
+      } catch (err) { caption.textContent = friendly(err); }
+    }
+    showPage();
+  };
   function renderLines(lines) {
     const key = current + "|" + lines.map((x) => x.id + (x.image ? "i" : "")).join(",");
     if (lastLines === key) return;
@@ -168,19 +264,8 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
         let drawing;
         btn.onclick = async () => {
           if (btn.querySelector("img")) {
-            const d = document.querySelector("#dialog");
-            d.innerHTML = `<div class="modalHead"><h3>图片</h3><button aria-label="关闭">${icon("close")}</button></div><img class="full-photo" alt="消息图片">`;
-            d.querySelector("img").src = btn.querySelector("img").src;
-            d.querySelector("button").onclick = () => d.close();
-            if (drawing) {
-              d.querySelector("h3").textContent = "手绘图";
-              drawingForm(d, drawing, scope, x.id);
-            }
-            d.onclose = () => {
-              d.replaceChildren();
-              d.onclose = null;
-            };
-            d.showModal();
+            if (drawing?.archived) await openDrawing(btn, scope, x.id);
+            else showPhoto(btn.querySelector("img").src, drawing, scope, x.id);
             return;
           }
           btn.disabled = true;
@@ -427,7 +512,7 @@ export function mount(root, { api, friendly, html, icon, toast, session, selectS
   const timer = setInterval(read, 1600);
   return () => {
     disposed = true;
-    document.querySelector("#dialog.history-modal")?.close();
+    document.querySelector("#dialog.history-modal, #dialog.drawing-dialog")?.close();
     hideTray();
     clearInterval(timer);
   };
@@ -644,7 +729,7 @@ export function openHistory({ api, html, icon, friendly, scope, title, author, c
     info.textContent = "本批完成后停止";
   };
   clear.onclick = () => {
-    if (!confirm(`清空「${title}」在喵聊的全部本地聊天记录？QQ 原消息和小酥的记忆会保留。`)) return;
+    if (!confirm(`清空「${title}」在喵聊的全部本地聊天记录？画册中的关联会一并清空。原图文件、共用表情包、QQ 原消息和小酥的记忆会保留。`)) return;
     run(async () => {
       await request("clearHistory", { confirm: scope });
       if (!active()) return;

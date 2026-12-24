@@ -52,7 +52,8 @@ export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
     sent: any[] = [],
     previews: string[] = [];
   const sim = { status: 200, wait: 0, peak: 0, output: { ...answer } as any, responses: [] as object[] };
-  const image = { status: 200, wait: 0, response: {} as object, plan: undefined as object | undefined };
+  const image = { status: 200, wait: 0, response: {} as object, plan: undefined as object | undefined,
+    review: { collect: false, label: "" } as object, reviewWait: 0 };
   const http = createServer(async (req, res) => {
     if (
       req.method !== "POST" ||
@@ -72,13 +73,15 @@ export async function fake(t: TestContext, overrides: Partial<Config> = {}) {
       return;
     }
     requests.push({ data, context: JSON.parse(data.input[0].content[0].text) });
+    const reviewing = data.text.format.schema.properties.collect;
+    if (reviewing && image.reviewWait) await delay(image.reviewWait);
     active++;
     sim.peak = Math.max(sim.peak, active);
     if (sim.wait) await delay(sim.wait);
     active--;
     res.writeHead(sim.status, { "Content-Type": "application/json" });
     const result =
-      data.text.format.schema.properties.draw ? image.plan :
+      reviewing ? image.review : data.text.format.schema.properties.draw ? image.plan :
       data.text.format.name === "decision" && data.text.format.schema.properties.entry
         ? { entry: "今天有人叫我。", dream: "梦到了云。" }
         : data.text.format.schema.properties.summary

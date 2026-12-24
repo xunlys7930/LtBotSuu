@@ -558,6 +558,8 @@ test("补取历史限定原群和私聊，跨页去重，重启可读，清空�
 test("面板仅能收藏本会话已确认的手绘图，移出后可重新命名收藏，配置重启保留", { timeout: 15000 }, async t => {
   const f = await fixture(t), first = await f.get();
   assert.equal(first.fields.IMAGE_DAILY_LIMIT, "0");
+  assert.equal(first.fields.AUTO_COLLECT_STICKERS, "true");
+  first.fields.AUTO_COLLECT_STICKERS = "false";
   assert.equal(first.groups[0].drawing, true);
   first.fields.DRY_RUN = "false";
   first.fields.IMAGE_DAILY_LIMIT = "-1";
@@ -599,6 +601,10 @@ test("面板仅能收藏本会话已确认的手绘图，移出后可重新命�
   const id = view.lines.at(-1).id;
   const picture = await (await msg("picture", { id })).json() as any;
   assert.equal(picture.drawing.label, "小狗追球");
+  assert.equal(picture.drawing.archived, true);
+  assert.equal(picture.drawing.automatic, false);
+  assert.equal((await msg("album", { before: -1 })).status, 400);
+  assert.equal((await msg("album", { scope: "g:20" })).status, 403);
   assert.equal((await f.get()).status.imagesUsed, 1);
   for (const input of [{ dry: true }, { name: "../x" }, { id: String(id) }, { id: 1 }, { name: "" }])
     assert.equal((await msg("saveDrawing", { id, name: "追球", ...input })).status, 400);
@@ -611,8 +617,24 @@ test("面板仅能收藏本会话已确认的手绘图，移出后可重新命�
   const next = await f.get();
   assert.equal(next.fields.IMAGE_DAILY_LIMIT, "5");
   assert.equal(next.fields.OPENAI_IMAGE_MODEL, "mock-image");
+  assert.equal(next.fields.AUTO_COLLECT_STICKERS, "false");
   assert.equal(next.status.imagesUsed, 1);
   assert.deepEqual(await (await f.post("stickers", next)).json(), { files: ["接球.jpeg"] });
+  const after = (action: string, extra = {}) => f.post("messages", { ...next, action, scope: "g:10", ...extra });
+  const album = await (await after("album")).json() as any;
+  assert.equal(album.items.length, 1);
+  assert.deepEqual(Object.keys(album.items[0]).sort(), ["automatic","id","label","saved","thumbnail","time"]);
+  assert.equal(album.items[0].id, id);
+  assert.equal(album.items[0].saved, "接球");
+  assert.match(album.items[0].thumbnail, /^data:image\/jpeg;base64,/);
+  const original = await (await after("picture", { id, original: true })).json() as any;
+  assert.equal(original.url, "data:image/png;base64," + sample);
+  assert.equal(original.drawing.saved, "接球");
+  assert.equal((await after("picture", { id, scope: "g:20", original: true })).status, 403);
+  assert.equal((await after("picture", { id: 1, original: true })).status, 404);
+  assert.equal((await (await after("read")).json() as any).lines.at(-1).image, true);
+  await f.post("stickers", { ...next, action: "archive", name: "接球.jpeg" });
+  assert.deepEqual(await (await after("saveDrawing", { id, name: "跑起来", dry: false })).json(), { saved: "跑起来" });
 });
 
 test("图库只允许有效图片和安全名称，移出后保留原件", async (t) => {

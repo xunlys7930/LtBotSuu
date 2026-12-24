@@ -67,6 +67,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     model: required("OPENAI_MODEL"),
     imageModel,
     imageLimit: number("IMAGE_DAILY_LIMIT", 0, 0, 1000),
+    autoStickers: flag("AUTO_COLLECT_STICKERS", true),
     effort,
     stop,
     port: number("PORT", 6700, 1, 65535),

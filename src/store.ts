@@ -21,8 +21,10 @@ export function day(now: number) {
 export class Store {
   db: DatabaseSync;
   usage: DatabaseSync;
+  readonly drawingsDir?: string;
   constructor(dir: string, dry: boolean) {
     const memory=dir===":memory:";
+    if (!memory && !dry) this.drawingsDir = join(dir, "drawings");
     if (!memory) mkdirSync(dir, { recursive: true });
     this.usage = new DatabaseSync(memory ? dir : join(dir, "quota.sqlite"));
     this.usage.exec(`
@@ -55,6 +57,11 @@ export class Store {
         body TEXT NOT NULL, preview INTEGER NOT NULL, UNIQUE(bot,scope,remote)
       );
       CREATE INDEX IF NOT EXISTS chat_page ON chat_history(bot,scope,time DESC,id DESC);
+      CREATE TABLE IF NOT EXISTS drawings(
+        id INTEGER PRIMARY KEY REFERENCES chat_history(id) ON DELETE CASCADE,
+        who TEXT NOT NULL, file TEXT, label TEXT NOT NULL, saved TEXT,
+        automatic INTEGER NOT NULL DEFAULT 0
+      );
     `);
     // 旧版只记录群名片，不能用同名推断账号。新消息和 QQ 补取可以绑定真实发言者。
     const columns=this.db.prepare("PRAGMA table_info(chat_history)").all().map(x=>x.name);

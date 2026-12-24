@@ -1045,10 +1045,34 @@ dialog::backdrop {
 .save-drawing input { min-width: 0; }
 .save-drawing small { display: block; margin-top: 8px; line-height: 1.6; }
 dialog:has(.save-drawing) .full-photo { max-height: 55vh; }
+.drawing-dialog { max-height: 90dvh; overflow: auto; }
+.drawing-dialog .modalHead { gap: 10px; }
+.drawing-dialog .modalHead h3 { min-width: 0; overflow-wrap: anywhere; }
+.drawing-dialog .modalHead button { padding: 0 5px; border: 0; min-width: 36px; flex-shrink: 0; }
+.drawing-dialog .download-art { display: block; width: fit-content; margin: 10px auto 0; color: var(--pink); font-size: 14px; text-underline-offset: 3px; }
+.album-dialog { width: min(94vw, 660px); }
+.album-dialog:not(:has(.album-grid button:nth-child(3))) { width: min(94vw, 490px); }
+.album-grid:not(:has(button:nth-child(3))) { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.album-grid:has(button:only-child) { grid-template-columns: minmax(0, 260px); justify-content: center; }
+.album-caption { margin: 6px 0 16px; color: var(--text); font-size: 14px; line-height: 1.6; }
+.album-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 18px 14px; }
+.album-grid button { padding: 0; display: grid; min-width: 0; text-align: left; justify-content: stretch; gap: 4px; border: 0; }
+.album-grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--bg); border-radius: 10px; margin-bottom: 4px; }
+.album-grid b { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.album-grid small { font-size: 12px; color: var(--muted); }
+.drawing-dialog .save-drawing button.primary:disabled { color: #7e3848; background: var(--soft); opacity: 1; }
+.album-nav:not(:empty) { margin-top: 18px; display: flex; justify-content: center; gap: 12px; }
+@media (max-width: 540px) {
+  .album-grid { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px 10px; }
+  .drawing-dialog { padding: 16px; }
+  .drawing-dialog .save-drawing .entry { display: flex; flex-wrap: wrap; gap: 8px; }
+  .drawing-dialog .save-drawing input { flex: 1 1 130px; }
+}
 .composer{padding:9px 22px 15px;border-top:1px solid var(--line);position:relative}
 .tools {gap:2px;margin-left:-6px}
 .tools small{margin-left:auto;color:var(--pink);font-weight:600}
 .tools button,.attachment button,#backRooms{border:none;min-width:36px;min-height:36px;padding:0;color:var(--text)}
+.tools #openAlbum:not([hidden]) { padding: 0 7px; font-weight: 600; }
 .tools .icon{width:21px;height:21px}
 .composer textarea{border:none;resize:none;padding:5px 0 4px;font-size:15px;line-height:1.6}
 .composer textarea:focus-visible{outline:none}
