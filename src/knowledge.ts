@@ -103,6 +103,12 @@ export class Knowledge {
       .all(this.account,scope,now).map(row => String(row.title));
   }
 
+  learnedItems() {
+    return this.db.prepare(`SELECT k.scope,k.title,k.body,k.source,k.expires,l.updated AS at,l.corroboration
+      FROM learned l JOIN knowledge k ON k.id=l.id WHERE k.bot=?
+      ORDER BY l.updated DESC,k.id DESC LIMIT 100`).all(this.account);
+  }
+
   list(input: any, now: number) {
     const values: (number | string)[] = [this.account];
     let where = "bot=?";

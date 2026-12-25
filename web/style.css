@@ -1156,7 +1156,13 @@ dialog:has(.save-drawing) .full-photo { max-height: 55vh; }
 .kbStudy .icon,.kbText small {color:var(--pink)}
 .kbText small {font-weight:400;margin-left:10px}
 #studyResult {color:var(--muted);margin-left:auto;overflow-wrap:anywhere}
-.kbStudy button {min-height:32px}
+.kbStudy button {min-height:32px;flex-shrink:0}
+.kbDialog .kbCats {display:flex}
+.studyLog {max-height:52dvh;overflow:auto;line-height:1.65;font-size:14px}
+.studyLog article {padding:12px 4px;border-top:1px solid var(--line)}
+.studyLog small {color:var(--muted);font-size:12px}
+.studyLog strong {display:block;color:var(--ink);margin:3px 0}
+.kbDialog .studyLog a {display:inline-block;margin:6px 16px 0 0}
 .kbDialog .modalHead ~ p a {display:inline-block;margin:0 4px}
 .kbCats {overflow:auto;gap:5px;padding:14px 0}
 .kbCats button {border:0;padding:0 13px;color:var(--text)}

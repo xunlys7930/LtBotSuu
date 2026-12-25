@@ -22,7 +22,7 @@ export function mount(root, { api, friendly, html, icon, toast, groups, dry, ses
       <button data-kb="import">批量导入</button><button class="primary" data-kb="new">${icon("plus")}新增条目</button></div></div>
     <section class="sheet kbSheet">
     <div class="kbStudy">${icon("brain")}<b>自主学习</b><span id="studyUsage"></span>
-      <span id="studyResult" aria-live="polite"></span><button data-kb="learning">学习设置</button></div>
+      <span id="studyResult" aria-live="polite"></span><button data-kb="history">学习记录</button><button data-kb="learning">学习设置</button></div>
     <div class="kbCats" aria-label="分类"></div>
     <div class="kbTools"><input type="search" aria-label="搜索知识库" placeholder="搜索标题、关键词或内容" maxlength="100">
       <select aria-label="范围"><option value="">全部范围</option>${scopes("",true)}</select>
@@ -115,6 +115,60 @@ export function mount(root, { api, friendly, html, icon, toast, groups, dry, ses
           `<article><strong>${html(e.title)} · ${html(e.match)}</strong><p>${html(e.body)}</p></article>`).join("") || "没有命中，小酥会照常聊天。";
       });
     field("term").focus();
+  }
+  function studyHistory() {
+    const run = modal("学习记录", `
+      <div class="kbCats"><button type="button" name="records">学习过程</button>
+        <button type="button" name="items">已收录内容</button></div>
+      <p class="studyHint"></p><div class="studyLog" aria-live="polite">正在读取…</div>`,
+      "刷新", reload);
+    field("cancel").textContent = "关闭";
+    const log = dialog.querySelector(".studyLog"), hint = dialog.querySelector(".studyHint");
+    let data, tab = "records";
+    function show(key) {
+      tab = key;
+      for (const name of ["records","items"]) field(name).setAttribute("aria-pressed",String(tab === name));
+      hint.textContent = (data.busy ? "正在学习，稍后可刷新。 " : "") + (tab === "records"
+        ? data.legacy ? "当前服务仅保留最近结果，重启服务后开始逐次记录。" : "最近 100 条任务结果，含未收录和跳过的原因。"
+        : "最近更新的 100 条自动维护资料，转为手动或删除后不再显示。");
+      log.innerHTML = data[tab].map(row => {
+        const date = new Date(row.at);
+        const time = row.dateOnly ? date.toLocaleDateString("zh-CN") : date.toLocaleString("zh-CN");
+        const scope = row.scope ? " · " + scopeName(row.scope) : "";
+        return `<article><small>${html(time + scope)}${row.expires <= Date.now() ? " · 已过期" : ""}</small>
+          <strong>${html(row.topic || row.title)}</strong><div>${html(row.result || row.body)}</div>
+          ${tab === "items" ? `<a href="${html(row.source)}" target="_blank" rel="noopener noreferrer">来源一</a>
+            <a href="${html(row.corroboration)}" target="_blank" rel="noopener noreferrer">来源二</a>` : ""}</article>`;
+      }).join("") || (dry ? "预览库不运行自主学习，请在正式库查看。" :
+        tab === "records" ? "暂无记录。自动搜索或番表核对结束后会显示在这里。" : "暂无自动收录的资料。");
+      log.scrollTop = 0;
+    }
+    async function reload() {
+      try {
+        const response = await post("list",{history:true});
+        // 面板静态文件可先于服务更新，旧服务只返回普通知识列表。
+        if (response.records) data = response;
+        else {
+          const {learning:study,items,total} = response;
+          for (let page=2; page<=Math.ceil(total/20); page++)
+            items.push(...(await post("list",{page})).items);
+          const records = [];
+          if (study.at) records.push({at:study.at,topic:"上次自动搜索",result:study.last});
+          if (study.calendar) {
+            const [date,result] = study.calendar.split(" · ");
+            records.push({at:Date.parse(date+"T00:00:00"),dateOnly:true,scope:"shared",topic:"公开番表",result});
+          }
+          data = {legacy:true,busy:study.busy,records:records.sort((a,b)=>b.at-a.at),
+            items:items.filter(e=>e.learnedAt).map(e=>({...e,at:e.learnedAt})).sort((a,b)=>b.at-a.at).slice(0,100)};
+        }
+        show(tab);
+      } catch (error) {
+        if (!data) log.textContent = "读取失败，请点击刷新重试。";
+        throw error;
+      }
+    }
+    for (const key of ["records","items"]) field(key).onclick = () => data && show(key);
+    run(reload);
   }
   function learning() {
     const study = current.learning;
@@ -232,6 +286,7 @@ export function mount(root, { api, friendly, html, icon, toast, groups, dry, ses
       root.scrollIntoView({block:"start"});
     }
     if (kb === "try") preview();
+    if (kb === "history") studyHistory();
     if (kb === "learning") learning();
     if (kb === "import") batch();
     if (kb === "new") edit();

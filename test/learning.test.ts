@@ -18,6 +18,21 @@ function mockResult(name=title) {
   ]});
 }
 
+test("升级前仅有的搜索和番表结果在首次新任务后仍可查看",async t=>{
+  const {bot}=await fake(t);
+  bot.learning.configure(3);
+  const prefix="study:"+bot.c.bot+":";
+  bot.db.set(prefix+"calendarResult","2026-12-10 · 番表读取失败");
+  bot.db.set(prefix+"at",bot.now()-1000);
+  bot.db.set(prefix+"last","旧搜索");
+  t.mock.method(globalThis,"fetch",async()=>mockResult());
+  await bot.learning.tick(()=>true);
+  const rows=bot.learning.history();
+  assert.equal(rows.length,3);
+  assert.ok(rows.some(r=>r.dateOnly && r.result==="番表读取失败"));
+  assert.ok(rows.some(r=>r.result==="旧搜索" && !r.scope));
+});
+
 test("自动学习合并分散引用，核验失败保留群兴趣到次日，不额外重试", async t => {
   const f=await fake(t), {learning, knowledge, now}=f.bot;
   learning.configure(3);
@@ -40,6 +55,8 @@ test("自动学习合并分散引用，核验失败保留群兴趣到次日，�
   const run=async()=>{f.advance(301000);await learning.tick(()=>true);};
   await run(); await run(); await run();
   assert.equal(calls,2);
+  assert.equal(learning.history()[0].topic,"《群星旅途》");
+  assert.match(learning.history()[0].result,/来源/);
   assert.equal(knowledge.list({scope:"g:10"},now()).total,0);
   f.advance(86400000);
   await run(); await run();
@@ -91,6 +108,9 @@ test("每日公开热点、群兴趣和未知角色分开检索，限额跨重�
   const again=new Learning(model,kb);
   await again.tick(active);
   assert.equal(again.status().used,3);
+  assert.deepEqual(again.history().map(r=>r.scope),["g:20","g:10","shared"]);
+  assert.doesNotMatch(JSON.stringify(again.history()),/烧烤|私聊作品|敏感名字/);
+  assert.equal(kb.learnedItems()[0].title,"音乐游戏");
   assert.equal(f.bot.db.count(now()),3);
   assert.equal(calls.length,3);
   assert.equal(f.sent.length,0);
@@ -188,6 +208,8 @@ test("公开番表核对编号、原名与日本日期，每日只查一次，�
   assert.equal(gets,2);
   assert.equal(learning.status().used,1);
   assert.match(learning.status().calendar,/更新 1 部/);
+  assert.match(learning.history()[0].result,/旅行之星/);
+  assert.equal(learning.history().length,2);
   assert.match((await kb.lookup("g:10","旅行之星",now()))[0].body,/2026-12-11/);
   assert.equal(kb.publish("shared",{title,body:"日期",source:"https://bgm.tv/subject/1",
     corroboration:"https://github.com/bangumi-data/bangumi-data"},false,now(),"calendar"),false);

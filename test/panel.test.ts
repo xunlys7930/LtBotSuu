@@ -741,6 +741,8 @@ test("面板知识库校验版本、账号范围和会话，重启后仍可检�
   assert.equal((await f.post("knowledge",{...item,version:"invalid"})).status,409);
   assert.equal((await f.post("knowledge",{...item,scope:"g:20"})).status,400);
   assert.equal((await f.post("knowledge",item)).status,200);
+  const log = await f.post("knowledge",{...auth,action:"list",history:true});
+  assert.deepEqual(await log.json(),{records:[],items:[],busy:false});
   await f.restart();
   const s = await f.get();
   const preview = {nonce:s.nonce,version:s.status.version,action:"preview",term:item.title};

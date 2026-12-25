@@ -322,6 +322,9 @@ export async function panel(
       if (path === "/api/knowledge") {
         const { bot } = app;
         const kb = bot.knowledge;
+        if (input.action === "list" && input.history === true) return json(200, {
+          records:bot.learning.history(), items:kb.learnedItems(), busy:bot.learning.status().busy,
+        });
         if (input.action === "list") return json(200, {...kb.list(input,bot.now()), learning:bot.learning.status()});
         if (input.action === "learning") return json(200, bot.learning.configure(input.limit));
         if (input.action === "preview") {

@@ -49,6 +49,7 @@ export function verified(result: Awaited<ReturnType<typeof research>>, target = 
   return {title,body,source,corroboration};
 }
 
+type StudyRecord = { at:number; scope:string; topic:string; result:string; dateOnly?:boolean };
 type Interest = { weights:number[]; target:string; at:number };
 export class Learning {
   private model: Model;
@@ -66,6 +67,26 @@ export class Learning {
   private get(s:string) { return this.model.store.get(this.key+s); }
   private put(s:string,value:string|number) { this.model.store.set(this.key+s,value); }
   private limit() { return this.model.config.dry ? 0 : Number(this.get("limit") || "0"); }
+  history(): StudyRecord[] {
+    const saved=this.get("history");
+    if (saved) return JSON.parse(saved);
+    // 升级前只保存最近结果，番表没有具体时刻，搜索没有范围。
+    const rows:StudyRecord[]=[];
+    const at=Number(this.get("at")), calendar=this.get("calendarResult");
+    if (at) rows.push({at,scope:"",topic:"上次自动搜索",result:this.get("last")});
+    if (calendar) {
+      const [date,result]=calendar.split(" · ");
+      rows.push({at:Date.parse(date+"T00:00:00"),dateOnly:true,scope:"shared",topic:"公开番表",result});
+    }
+    return rows.sort((a,b)=>b.at-a.at);
+  }
+  private record(row:StudyRecord) {
+    const rows=this.history();
+    const last=rows[0];
+    if (row.result==="后台额度不足，已跳过" && last?.result===row.result &&
+        last.scope===row.scope && last.topic===row.topic && day(last.at)===day(row.at)) rows.shift();
+    this.put("history",JSON.stringify([row,...rows.slice(0,99)]));
+  }
   status() {
     const {config,store,now} = this.model;
     return {limit:this.limit(),used:config.dry ? 0 : store.studied(config,now()).length,busy:this.busy,
@@ -146,6 +167,7 @@ export class Learning {
     const {now,stop,config:c}=this.model, generation=this.generation;
     this.busy=true;
     const date=day(now());
+    const titles:string[]=[];
     let result="番表读取失败，保留原条目";
     try {
       const items=await collectShows(now(),stop.signal);
@@ -153,17 +175,17 @@ export class Learning {
         result="状态改变，未更新番表";
         return;
       }
-      let count=0;
       for (const item of items) {
-        if (this.kb.publish("shared",item,false,now(),"calendar")) count++;
-        if (count===3) break;
+        if (this.kb.publish("shared",item,false,now(),"calendar")) titles.push(item.title);
+        if (titles.length===3) break;
       }
-      result="番表交叉核对 "+items.length+" 部，收录或更新 "+count+" 部";
+      result="番表交叉核对 "+items.length+" 部，收录或更新 "+titles.length+" 部";
     } catch {
       // 外部服务故障不会中断正常聊天。
     } finally {
       // 关机中断的番表留给同日下次上线补查，已扣费的模型查询仍由额度表去重。
       if (!stop.signal.aborted && generation===this.generation && active("shared")) this.put("calendar",date);
+      this.record({at:now(),scope:"shared",topic:"公开番表",result:result+(titles.length ? " · "+titles.join("、") : "")});
       this.put("calendarResult",date+" · "+result);
       this.busy=false;
     }
@@ -173,14 +195,16 @@ export class Learning {
     const {config:c,now,store} = this.model;
     const start=now(), generation=this.generation;
     this.next=start+5*60000;
+    const [,topic,meme] = topics[index];
+    const subject=target ? "《"+target+"》" : topic;
     if (!store.reserveStudy(c,start,scope,this.limit())) {
+      this.record({at:start,scope,topic:subject,result:"后台额度不足，已跳过"});
       this.put("last","后台额度不足，已跳过");
       this.put("at",start);
       return;
     }
     this.busy=true;
     const pending = scope !== "shared" ? this.get(scope) : "";
-    const [,topic,meme] = topics[index];
     const term = day(start)+" "+(target ? "公开作品或虚构角色《"+target+"》的背景和特点" : topic);
     let outcome="查询未完成";
     try {
@@ -201,8 +225,10 @@ export class Learning {
       outcome=e instanceof KnowledgeError ? e.message : "查询失败，未收录";
     } finally {
       this.busy=false;
+      const at=now();
+      this.record({at,scope,topic:subject,result:outcome});
       this.put("last",outcome);
-      this.put("at",now());
+      this.put("at",at);
     }
   }
 }
